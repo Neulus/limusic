@@ -226,12 +226,14 @@ pub async fn get_lyrics(
     req: LyricsRequest,
     source: Option<String>,
 ) -> Result<Option<Lyrics>, String> {
+    let ai = crate::ai::Hook::new(&req, source.is_some());
     let lyrics = match source {
         Some(id) => preview(state, req, &id).await?,
         None => cached_or_fetched(state, req).await,
     };
     Ok(lyrics.map(|mut l| {
         crate::romanize::fill(&mut l);
+        ai.merge(state, &mut l);
         l
     }))
 }
@@ -244,6 +246,7 @@ pub async fn choose_source(
     source: Option<String>,
 ) -> Option<Lyrics> {
     let video_id = req.video_id.clone();
+    let ai = crate::ai::Hook::new(&req, false);
     let mut lyrics = match source {
         Some(id) => {
             let mut l = preview(state, req, &id).await.ok().flatten()?;
@@ -259,6 +262,7 @@ pub async fn choose_source(
         }
     };
     crate::romanize::fill(&mut lyrics);
+    ai.merge(state, &mut lyrics);
     Some(lyrics)
 }
 

@@ -1,0 +1,632 @@
+//! Fork: AI lyric translations. `merge` lays a cached translation over the lyrics `get_lyrics`
+//! returns and, when there is none, starts a background job: shared cache, else the sidecar's
+//! model, then the local cache, the shared cache, and `lyrics-updated` so the views ask again.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tauri::{AppHandle, Emitter, Manager};
+
+use super::config::{self, AiConfig};
+use super::sidecar::{RpcError, Sidecar};
+use super::{hash, lang, shared, store};
+use crate::db::Db;
+use crate::lyrics::{LyricLine, Lyrics, LyricsRequest};
+use crate::state::AppState;
+
+/// How long a failed translation stays failed before `merge` tries the song again.
+const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Lyrics longer than this go to the model in [`CHUNK`]-line pieces.
+const CHUNK_OVER: usize = 150;
+const CHUNK: usize = 100;
+/// Songs whose state `ai_translation_state` remembers.
+const STATES_KEPT: usize = 256;
+
+/// A provider as the sidecar describes it (`providers`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProvider {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub api_key: bool,
+    #[serde(default)]
+    pub oauth: bool,
+    #[serde(default)]
+    pub oauth_label: Option<String>,
+    #[serde(default)]
+    pub subscription: bool,
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+}
+
+/// A model as the sidecar describes it (`models`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub reasoning: bool,
+    #[serde(default)]
+    pub context_window: Option<f64>,
+    #[serde(default)]
+    pub input: Option<f64>,
+    #[serde(default)]
+    pub output: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Idle,
+    Queued,
+    Translating,
+    Done,
+    Cached,
+    SameLanguage,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    Local,
+    Shared,
+    Fresh,
+}
+
+/// Where a song's translation stands (`ai_translation_state`, event `ai-translation`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTranslationState {
+    pub video_id: String,
+    pub state: Phase,
+    pub model: Option<String>,
+    pub error: Option<String>,
+    pub origin: Option<Origin>,
+}
+
+impl AiTranslationState {
+    pub fn idle(video_id: &str) -> Self {
+        Self::new(video_id, Phase::Idle)
+    }
+
+    fn new(video_id: &str, state: Phase) -> Self {
+        Self { video_id: video_id.to_owned(), state, model: None, error: None, origin: None }
+    }
+}
+
+/// (lyrics hash, lang, provider/model as configured) — one translation in the making.
+type Key = (String, String, String);
+
+#[derive(Default)]
+struct Jobs {
+    running: HashSet<Key>,
+    failed: HashMap<Key, Instant>,
+    states: HashMap<String, (Instant, AiTranslationState)>,
+}
+
+/// The module's managed state.
+#[derive(Clone)]
+pub struct Ai {
+    pub sidecar: Sidecar,
+    jobs: Arc<Mutex<Jobs>>,
+    /// Provider id → its `defaultModel`, learnt from `providers`.
+    defaults: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl Ai {
+    pub fn new(sidecar: Sidecar) -> Self {
+        Self { sidecar, jobs: Arc::default(), defaults: Arc::default() }
+    }
+
+    /// The sidecar's providers; remembers their default models.
+    pub async fn providers(&self) -> Result<Vec<AiProvider>, String> {
+        let v = self.sidecar.call("providers", json!({})).await?;
+        let list: Vec<AiProvider> = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        let mut defaults = self.defaults.lock().unwrap();
+        for p in &list {
+            if let Some(m) = p.default_model.as_ref().filter(|m| !m.is_empty()) {
+                defaults.insert(p.id.clone(), m.clone());
+            }
+        }
+        Ok(list)
+    }
+
+    /// `provider/model` the config translates with, when known without asking the sidecar.
+    fn known_model(&self, cfg: &AiConfig) -> Option<String> {
+        cfg.named_model().or_else(|| {
+            let d = self.defaults.lock().unwrap();
+            d.get(&cfg.provider).map(|m| format!("{}/{m}", cfg.provider))
+        })
+    }
+
+    /// `provider/model` the config translates with, asking the sidecar for the default.
+    async fn model(&self, cfg: &AiConfig) -> Result<String, String> {
+        if let Some(m) = self.known_model(cfg) {
+            return Ok(m);
+        }
+        self.providers().await?;
+        self.known_model(cfg).ok_or_else(|| {
+            format!("unknown_model: {} has no default model; pick one in Settings", cfg.provider)
+        })
+    }
+
+    pub fn state_of(&self, video_id: &str) -> AiTranslationState {
+        let jobs = self.jobs.lock().unwrap();
+        jobs.states
+            .get(video_id)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_else(|| AiTranslationState::idle(video_id))
+    }
+
+    /// Records a song's state; `emit` also tells the UI.
+    fn set_state(&self, app: &AppHandle, st: AiTranslationState, emit: bool) {
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            if jobs.states.len() >= STATES_KEPT && !jobs.states.contains_key(&st.video_id) {
+                if let Some(oldest) =
+                    jobs.states.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone())
+                {
+                    jobs.states.remove(&oldest);
+                }
+            }
+            jobs.states.insert(st.video_id.clone(), (Instant::now(), st.clone()));
+        }
+        if emit {
+            let _ = app.emit("ai-translation", &st);
+        }
+    }
+
+    /// Forgets failures, so the next `merge` tries again (after a login or a config change).
+    pub fn forget_failures(&self) {
+        self.jobs.lock().unwrap().failed.clear();
+    }
+
+    /// Forgets everything about past songs (the local cache was cleared).
+    pub fn forget_all(&self) {
+        let mut jobs = self.jobs.lock().unwrap();
+        jobs.failed.clear();
+        jobs.states.clear();
+    }
+}
+
+/// The best cached translation for the config: the exact model; when the model is the
+/// provider's unknown default, the newest by that provider; then, with `acceptOtherModels`, the
+/// newest by any. Only rows the length of the lyric count.
+pub fn pick<'a>(
+    rows: &'a [store::Row],
+    len: usize,
+    model: Option<&str>,
+    provider: &str,
+    accept_other_models: bool,
+) -> Option<&'a store::Row> {
+    let fits = |r: &&store::Row| r.lines.len() == len;
+    let exact = match model {
+        Some(m) => rows.iter().filter(fits).find(|r| r.model == m),
+        None => {
+            let prefix = format!("{provider}/");
+            rows.iter().filter(fits).find(|r| r.model.starts_with(&prefix))
+        }
+    };
+    exact.or_else(|| accept_other_models.then(|| rows.iter().find(fits)).flatten())
+}
+
+/// Lays `translated` over the lyric's lines: where the model has a translation that isn't just the
+/// line again, and the line has none from its provider or `prefer` says the AI's wins. How many
+/// lines it set.
+pub fn apply(lines: &mut [LyricLine], translated: &[Option<String>], prefer: bool) -> usize {
+    if lines.len() != translated.len() {
+        return 0;
+    }
+    let mut set = 0;
+    for (line, t) in lines.iter_mut().zip(translated) {
+        let Some(t) = t.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { continue };
+        let original = line.text.trim();
+        if original.is_empty() || t.to_lowercase() == original.to_lowercase() {
+            continue;
+        }
+        if prefer || line.translation.as_deref().map_or(true, |p| p.trim().is_empty()) {
+            line.translation = Some(t.to_owned());
+            set += 1;
+        }
+    }
+    set
+}
+
+/// Whether the lyric has anything to translate: not instrumental, some line with text, and (when
+/// the provider's translations win) some line the provider left untranslated.
+fn wants_translation(lyrics: &Lyrics, prefer: bool) -> bool {
+    !lyrics.instrumental
+        && lyrics.lines.iter().any(|l| {
+            !l.text.trim().is_empty()
+                && (prefer || l.translation.as_deref().map_or(true, |t| t.trim().is_empty()))
+        })
+}
+
+/// The contract's merge hook (see `mod.rs` `Hook`): the cached translation into the lyrics, and a
+/// background translation when there is none and `auto` is on. Sync and cheap: one settings read
+/// and one indexed query.
+pub fn merge(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics) {
+    merge_with(state, req, lyrics, true);
+}
+
+/// [`merge`]; `schedule: false` only lays a cached translation over (the source picker's preview).
+pub fn merge_with(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics, schedule: bool) {
+    let Some(ai) = state.app.try_state::<Ai>() else { return };
+    let cfg = AiConfig::load(&state.db);
+    if !cfg.enabled || !wants_translation(lyrics, cfg.prefer_over_provider) {
+        return;
+    }
+    let target = cfg.resolve_lang(&state.db);
+    let (normed, hash) = hash::lyrics_hash(lyrics.lines.iter().map(|l| l.text.as_str()));
+    let rows = state.db.with_conn(|c| store::rows(c, &hash, &target));
+    let model = ai.known_model(&cfg);
+    let hit = pick(&rows, normed.len(), model.as_deref(), &cfg.provider, cfg.accept_other_models);
+    if let Some(row) = hit {
+        apply(&mut lyrics.lines, &row.lines, cfg.prefer_over_provider);
+        let st = AiTranslationState {
+            model: Some(row.model.clone()),
+            origin: Some(Origin::Local),
+            ..AiTranslationState::new(&req.video_id, Phase::Cached)
+        };
+        ai.set_state(&state.app, st, false);
+        return;
+    }
+    if !schedule || !cfg.auto {
+        return;
+    }
+    let job = Job {
+        video_id: req.video_id.clone(),
+        title: req.title.clone(),
+        artists: req.artists.clone(),
+        lines: normed,
+        hash,
+        lang: target,
+        cfg,
+    };
+    start(&ai, &state.app, &state.db, job, false);
+}
+
+/// One lyric to translate.
+pub struct Job {
+    pub video_id: String,
+    pub title: String,
+    pub artists: String,
+    /// The lyric's lines, `hash::norm`ed.
+    pub lines: Vec<String>,
+    pub hash: String,
+    pub lang: String,
+    pub cfg: AiConfig,
+}
+
+impl Job {
+    /// Everything a job needs from the lyrics; `None` when there is nothing to translate.
+    pub fn of(req: &LyricsRequest, lyrics: &Lyrics, cfg: AiConfig, lang: String) -> Option<Self> {
+        if !wants_translation(lyrics, true) {
+            return None;
+        }
+        let (lines, hash) = hash::lyrics_hash(lyrics.lines.iter().map(|l| l.text.as_str()));
+        Some(Self {
+            video_id: req.video_id.clone(),
+            title: req.title.clone(),
+            artists: req.artists.clone(),
+            lines,
+            hash,
+            lang,
+            cfg,
+        })
+    }
+
+    fn key(&self) -> Key {
+        (self.hash.clone(), self.lang.clone(), format!("{}/{}", self.cfg.provider, self.cfg.model))
+    }
+}
+
+/// Starts `job` in the background unless the same translation is already running or (without
+/// `force`) failed in the last [`RETRY_AFTER`]. Lyrics already in the target language end here.
+pub fn start(ai: &Ai, app: &AppHandle, db: &Arc<Db>, job: Job, force: bool) {
+    if lang::already_in(&job.lang, &job.lines) {
+        ai.set_state(app, AiTranslationState::new(&job.video_id, Phase::SameLanguage), true);
+        return;
+    }
+    let key = job.key();
+    {
+        let mut jobs = ai.jobs.lock().unwrap();
+        if jobs.running.contains(&key) {
+            return;
+        }
+        let recent = jobs.failed.get(&key).is_some_and(|at| at.elapsed() < RETRY_AFTER);
+        if recent && !force {
+            return;
+        }
+        jobs.failed.remove(&key);
+        jobs.running.insert(key.clone());
+    }
+    ai.set_state(app, AiTranslationState::new(&job.video_id, Phase::Queued), true);
+    let (ai, app, db) = (ai.clone(), app.clone(), Arc::clone(db));
+    tauri::async_runtime::spawn(async move {
+        let video_id = job.video_id.clone();
+        let result = run(&ai, &app, &db, job).await;
+        let mut jobs = ai.jobs.lock().unwrap();
+        jobs.running.remove(&key);
+        if let Err(e) = result {
+            tracing::warn!(video_id = %video_id, error = %e, "ai: translation failed");
+            jobs.failed.insert(key, Instant::now());
+            drop(jobs);
+            let st = AiTranslationState {
+                error: Some(e),
+                ..AiTranslationState::new(&video_id, Phase::Error)
+            };
+            ai.set_state(&app, st, true);
+        }
+    });
+}
+
+async fn run(ai: &Ai, app: &AppHandle, db: &Db, job: Job) -> Result<(), String> {
+    let cfg = &job.cfg;
+    let base = cfg.shared_base();
+    let known = ai.known_model(cfg);
+    if let (true, Some(base)) = (cfg.shared_read, base.as_deref()) {
+        match shared::fetch(base, &job.hash, &job.lang).await {
+            Ok(list) => {
+                let rows: Vec<store::Row> = list
+                    .into_iter()
+                    .filter(|t| config::is_key_part(&t.model))
+                    .map(|t| store::Row {
+                        model: t.model,
+                        lines: t.lines,
+                        origin: "shared".into(),
+                        created_at: t.created_at,
+                    })
+                    .collect();
+                let hit = pick(
+                    &rows,
+                    job.lines.len(),
+                    known.as_deref(),
+                    &cfg.provider,
+                    cfg.accept_other_models,
+                );
+                if let Some(row) = hit {
+                    save(db, &job, &row.model, &row.lines, "shared")?;
+                    landed(ai, app, &job.video_id, Phase::Cached, &row.model, Origin::Shared);
+                    return Ok(());
+                }
+            }
+            Err(e) => tracing::debug!(error = %e, "ai: shared cache lookup failed"),
+        }
+    }
+
+    let model = ai.model(cfg).await?;
+    // A manual run, or one started before the default model was known, may find it made already.
+    let local = db.with_conn(|c| store::rows(c, &job.hash, &job.lang));
+    if local.iter().any(|r| r.model == model && r.lines.len() == job.lines.len()) {
+        landed(ai, app, &job.video_id, Phase::Cached, &model, Origin::Local);
+        return Ok(());
+    }
+    let st = AiTranslationState {
+        model: Some(model.clone()),
+        ..AiTranslationState::new(&job.video_id, Phase::Translating)
+    };
+    ai.set_state(app, st, true);
+    let model_id = model.strip_prefix(&format!("{}/", cfg.provider)).unwrap_or(&model);
+    let lines = translate(&ai.sidecar, &job, model_id).await?;
+    save(db, &job, &model, &lines, "fresh")?;
+    landed(ai, app, &job.video_id, Phase::Done, &model, Origin::Fresh);
+
+    if let (true, Some(base)) = (cfg.shared_write, base) {
+        if config::is_key_part(&job.lang) && config::is_key_part(&model) {
+            let token = cfg.shared_token.clone();
+            let (hash, lang, source) = (job.hash, job.lang, job.lines);
+            tauri::async_runtime::spawn(async move {
+                match shared::publish(&base, &token, &hash, &lang, &model, &source, &lines).await {
+                    Ok(stored) => tracing::debug!(stored, "ai: offered to the shared cache"),
+                    Err(e) => tracing::debug!(error = %e, "ai: shared cache post failed"),
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+fn save(
+    db: &Db,
+    job: &Job,
+    model: &str,
+    lines: &[Option<String>],
+    origin: &str,
+) -> Result<(), String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    db.with_conn(|c| store::put(c, &job.hash, &job.lang, model, lines, origin, now))
+        .map_err(|e| format!("saving the translation: {e}"))
+}
+
+/// The translation is in the local cache: tell the UI, and have the lyrics views ask again.
+fn landed(ai: &Ai, app: &AppHandle, video_id: &str, phase: Phase, model: &str, origin: Origin) {
+    let st = AiTranslationState {
+        model: Some(model.to_owned()),
+        origin: Some(origin),
+        ..AiTranslationState::new(video_id, phase)
+    };
+    ai.set_state(app, st, true);
+    let _ = app.emit("lyrics-updated", video_id);
+}
+
+#[derive(Deserialize)]
+struct TranslateResult {
+    lines: Vec<Option<String>>,
+    #[serde(default)]
+    usage: Option<serde_json::Value>,
+}
+
+/// The whole lyric through the sidecar's `translate`, in pieces when it is long.
+async fn translate(
+    sidecar: &Sidecar,
+    job: &Job,
+    model_id: &str,
+) -> Result<Vec<Option<String>>, String> {
+    let mut out = Vec::with_capacity(job.lines.len());
+    for chunk in chunks(&job.lines) {
+        let params = json!({
+            "provider": job.cfg.provider,
+            "model": model_id,
+            "targetCode": job.lang,
+            "targetName": lang::english_name(&job.lang),
+            "title": job.title,
+            "artist": job.artists,
+            "lines": chunk,
+        });
+        let v = sidecar.call("translate", params).await.map_err(|e: RpcError| e.to_string())?;
+        let r: TranslateResult =
+            serde_json::from_value(v).map_err(|e| format!("bad_output: {e}"))?;
+        if r.lines.len() != chunk.len() {
+            return Err(format!("bad_output: {} lines for {}", r.lines.len(), chunk.len()));
+        }
+        if let Some(usage) = r.usage {
+            tracing::debug!(%usage, "ai: translate usage");
+        }
+        out.extend(r.lines);
+    }
+    Ok(out)
+}
+
+/// The lyric as one piece, or [`CHUNK`]-line pieces past [`CHUNK_OVER`] lines.
+fn chunks(lines: &[String]) -> Vec<&[String]> {
+    if lines.len() <= CHUNK_OVER {
+        return vec![lines];
+    }
+    lines.chunks(CHUNK).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(model: &str, n: usize) -> store::Row {
+        store::Row {
+            model: model.into(),
+            lines: vec![Some("x".into()); n],
+            origin: "fresh".into(),
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn pick_prefers_the_exact_model() {
+        let rows = vec![
+            row("anthropic/claude", 2),
+            row("openai-codex/gpt-mini", 2),
+            row("openai-codex/gpt", 2),
+        ];
+        let exact = pick(&rows, 2, Some("openai-codex/gpt"), "openai-codex", true).unwrap();
+        assert_eq!(exact.model, "openai-codex/gpt");
+        // Model unknown (provider default not learnt yet): the provider's newest.
+        let by_provider = pick(&rows, 2, None, "openai-codex", false).unwrap();
+        assert_eq!(by_provider.model, "openai-codex/gpt-mini");
+        // Not there: any model, only when accepted.
+        let other = pick(&rows, 2, Some("google/gemini"), "google", true).unwrap();
+        assert_eq!(other.model, "anthropic/claude");
+        assert!(pick(&rows, 2, Some("google/gemini"), "google", false).is_none());
+        // A row of the wrong length never applies.
+        assert!(pick(&rows, 3, Some("openai-codex/gpt"), "openai-codex", true).is_none());
+    }
+
+    fn line(text: &str, translation: Option<&str>) -> LyricLine {
+        LyricLine {
+            text: text.into(),
+            translation: translation.map(Into::into),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn apply_follows_the_merge_rules() {
+        let base = vec![
+            line("I love you", None),
+            line("Hello", Some("안녕 (Netease)")),
+            line("사랑해", None),
+            line("", None),
+            line("Oh", None),
+        ];
+        let t = vec![
+            Some("사랑해".to_owned()),
+            Some("안녕".to_owned()),
+            Some(" 사랑해 ".to_owned()), // the line itself: skipped
+            Some("x".to_owned()),        // empty source line: skipped
+            Some("OH".to_owned()),       // same, case-insensitive: skipped
+        ];
+        let mut prefer = base.clone();
+        assert_eq!(apply(&mut prefer, &t, true), 2);
+        assert_eq!(prefer[0].translation.as_deref(), Some("사랑해"));
+        assert_eq!(prefer[1].translation.as_deref(), Some("안녕"));
+        assert_eq!(prefer[2].translation, None);
+        assert_eq!(prefer[3].translation, None);
+        assert_eq!(prefer[4].translation, None);
+
+        let mut keep = base.clone();
+        assert_eq!(apply(&mut keep, &t, false), 1);
+        assert_eq!(keep[1].translation.as_deref(), Some("안녕 (Netease)"));
+
+        // A translation of another length is never laid over.
+        let mut short = base.clone();
+        assert_eq!(apply(&mut short, &t[..2], true), 0);
+        assert_eq!(short, base);
+    }
+
+    #[test]
+    fn wants_translation_skips_what_needs_none() {
+        let mut l = Lyrics { lines: vec![line("Hello", Some("안녕"))], ..Default::default() };
+        assert!(wants_translation(&l, true));
+        assert!(!wants_translation(&l, false), "the provider translated every line");
+        l.lines.push(line("  ", None));
+        assert!(!wants_translation(&l, false));
+        l.lines.push(line("World", None));
+        assert!(wants_translation(&l, false));
+        l.instrumental = true;
+        assert!(!wants_translation(&l, true));
+        assert!(!wants_translation(&Lyrics::default(), true));
+    }
+
+    #[test]
+    fn long_lyrics_are_chunked() {
+        let short: Vec<String> = (0..150).map(|i| i.to_string()).collect();
+        assert_eq!(chunks(&short).len(), 1);
+        let long: Vec<String> = (0..251).map(|i| i.to_string()).collect();
+        let c = chunks(&long);
+        assert_eq!(c.iter().map(|c| c.len()).collect::<Vec<_>>(), [100, 100, 51]);
+        assert_eq!(c.concat(), long);
+    }
+
+    #[test]
+    fn state_serializes_per_contract() {
+        let st = AiTranslationState {
+            model: Some("p/m".into()),
+            origin: Some(Origin::Shared),
+            ..AiTranslationState::new("vid", Phase::SameLanguage)
+        };
+        assert_eq!(
+            serde_json::to_value(&st).unwrap(),
+            json!({"videoId":"vid","state":"same_language","model":"p/m","error":null,"origin":"shared"})
+        );
+        let p: AiProvider = serde_json::from_value(json!({
+            "id":"openai-codex","name":"ChatGPT","apiKey":false,"oauth":true,"oauthLabel":"ChatGPT Plus/Pro",
+            "subscription":true,"configured":false,"source":null,"defaultModel":"gpt-5.1-codex-mini"
+        }))
+        .unwrap();
+        assert_eq!(p.default_model.as_deref(), Some("gpt-5.1-codex-mini"));
+        assert!(p.oauth && !p.api_key);
+    }
+}

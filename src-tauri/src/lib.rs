@@ -1,5 +1,6 @@
 //! Limusic Tauri app. Wires transport + player + db + orchestrator behind the command boundary.
 
+mod ai;
 mod appicon;
 mod audioproxy;
 mod autopause;
@@ -1147,6 +1148,8 @@ pub fn run() {
                 lastfm,
             ));
             app.manage(app_state.clone());
+            // Fork: AI lyric translation; spawns nothing until first used.
+            ai::init(&handle, &data_dir, app_state.clone());
 
             app_state.set_auto_pause_enabled(
                 app_state.db.get_setting("auto_pause_other_audio").as_deref() == Some("true"),
@@ -1626,6 +1629,20 @@ pub fn run() {
             commands::diagnostics_summary,
             commands::save_diagnostics,
             commands::log_ui,
+            // Fork: AI lyric translation (src-tauri/src/ai).
+            ai::commands::ai_get_config,
+            ai::commands::ai_set_config,
+            ai::commands::ai_runtime,
+            ai::commands::ai_providers,
+            ai::commands::ai_models,
+            ai::commands::ai_login,
+            ai::commands::ai_login_respond,
+            ai::commands::ai_login_cancel,
+            ai::commands::ai_set_api_key,
+            ai::commands::ai_logout,
+            ai::commands::ai_translate_now,
+            ai::commands::ai_translation_state,
+            ai::commands::ai_clear_cache,
         ]))
         .on_window_event(|window, event| {
             // Close-to-tray: ✕ hides the main window and playback keeps running; real quit is
@@ -1686,6 +1703,7 @@ pub fn run() {
                     state.flush_position();
                 }
                 mini::save_position(handle);
+                ai::shutdown(handle); // Fork
             }
         });
 }

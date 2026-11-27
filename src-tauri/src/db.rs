@@ -461,6 +461,13 @@ impl Db {
         Ok(Db(Mutex::new(conn)))
     }
 
+    /// The connection, for modules that own their tables (fork: `ai/`, `recs/`). They create them
+    /// with `CREATE TABLE IF NOT EXISTS` on init instead of growing the batch in `open`, so an
+    /// upstream merge never meets a conflict here.
+    pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> T) -> T {
+        f(&self.0.lock().unwrap())
+    }
+
     // --- settings ---------------------------------------------------------------------------
 
     pub fn get_setting(&self, key: &str) -> Option<String> {
