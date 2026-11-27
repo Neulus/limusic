@@ -59,6 +59,13 @@ pub fn shutdown(app: &tauri::AppHandle) {
     }
 }
 
+/// Refreshes the open lyric when the app's UI language changes (`locale` setting).
+pub fn on_locale_changed(app: &tauri::AppHandle) {
+    if let Some(ai) = app.try_state::<translate::Ai>() {
+        ai.refresh_current(app);
+    }
+}
+
 /// What `lyrics.rs` keeps of a lyrics request for [`merge`]: the request itself moves into the
 /// fetch before the lyrics come back.
 pub struct Hook {

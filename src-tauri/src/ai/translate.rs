@@ -114,6 +114,7 @@ struct Jobs {
     running: HashSet<Key>,
     failed: HashMap<Key, Instant>,
     states: HashMap<String, (Instant, AiTranslationState)>,
+    last_video_id: Option<String>,
 }
 
 /// The module's managed state.
@@ -199,6 +200,24 @@ impl Ai {
         jobs.failed.clear();
         jobs.states.clear();
     }
+
+    fn remember_video(&self, video_id: &str) {
+        self.jobs.lock().unwrap().last_video_id = Some(video_id.to_owned());
+    }
+
+    /// Re-runs `merge` on the open lyric after a language or AI-config change.
+    pub fn refresh_current(&self, app: &AppHandle) {
+        let vid = {
+            let mut jobs = self.jobs.lock().unwrap();
+            jobs.failed.clear();
+            jobs.states.clear();
+            jobs.last_video_id.clone()
+        };
+        if let Some(id) = vid {
+            let _ = app.emit("ai-translation", AiTranslationState::idle(&id));
+            let _ = app.emit("lyrics-updated", &id);
+        }
+    }
 }
 
 /// The best cached translation for the config: the exact model; when the model is the
@@ -254,21 +273,56 @@ fn wants_translation(lyrics: &Lyrics, prefer: bool) -> bool {
         })
 }
 
-/// The contract's merge hook (see `mod.rs` `Hook`): the cached translation into the lyrics, and a
-/// background translation when there is none and `auto` is on. Sync and cheap: one settings read
-/// and one indexed query.
+/// Drops built-in provider translations (such as Netease's Chinese `tlyric`) when they do not
+/// match `target`, along with non-textual placeholders (`"//"`) and verbatim echoes of `line.text`.
+pub fn strip_foreign_translations(lines: &mut [LyricLine], target: &str) {
+    for line in lines.iter_mut() {
+        let drop = match line.translation.as_deref().map(str::trim) {
+            None | Some("") => true,
+            Some(t) => !lang::has_letters(t) || t.to_lowercase() == line.text.trim().to_lowercase(),
+        };
+        if drop {
+            line.translation = None;
+        }
+    }
+    let kept: Vec<&str> = lines.iter().filter_map(|l| l.translation.as_deref()).collect();
+    if kept.is_empty() {
+        return;
+    }
+    if !lang::matches_target(target, kept) {
+        for line in lines.iter_mut() {
+            line.translation = None;
+        }
+        return;
+    }
+    for line in lines.iter_mut() {
+        if line.translation.as_deref().is_some_and(|t| !lang::line_compatible(target, t)) {
+            line.translation = None;
+        }
+    }
+}
+
+/// The contract's merge hook (see `mod.rs` `Hook`): strips provider translations in the wrong
+/// language, lays a cached translation over the lyrics, and starts a background translation when
+/// there is none and `auto` is on. Sync and cheap: one settings read and one indexed query.
 pub fn merge(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics) {
     merge_with(state, req, lyrics, true);
 }
 
-/// [`merge`]; `schedule: false` only lays a cached translation over (the source picker's preview).
+/// [`merge`]; `schedule: false` only filters foreign translations and lays a cached translation
+/// over (the source picker's preview).
 pub fn merge_with(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics, schedule: bool) {
-    let Some(ai) = state.app.try_state::<Ai>() else { return };
     let cfg = AiConfig::load(&state.db);
+    let target = cfg.resolve_lang(&state.db);
+    strip_foreign_translations(&mut lyrics.lines, &target);
+
+    let Some(ai) = state.app.try_state::<Ai>() else { return };
+    if schedule {
+        ai.remember_video(&req.video_id);
+    }
     if !cfg.enabled || !wants_translation(lyrics, cfg.prefer_over_provider) {
         return;
     }
-    let target = cfg.resolve_lang(&state.db);
     let (normed, hash) = hash::lyrics_hash(lyrics.lines.iter().map(|l| l.text.as_str()));
     let rows = state.db.with_conn(|c| store::rows(c, &hash, &target));
     let model = ai.known_model(&cfg);
@@ -628,5 +682,41 @@ mod tests {
         .unwrap();
         assert_eq!(p.default_model.as_deref(), Some("gpt-5.1-codex-mini"));
         assert!(p.oauth && !p.api_key);
+    }
+
+    #[test]
+    fn disregards_provider_translations_that_do_not_match_target() {
+        let netease = vec![
+            line("君の名前を呼んだ", Some("呼唤你的名字")),
+            line("Oh yeah", Some("Oh yeah")), // verbatim echo
+            line("", Some("//")),             // Netease placeholder
+            line("夜空に咲く花火", Some("夜空中盛开的烟花")),
+        ];
+
+        let mut for_ko = netease.clone();
+        strip_foreign_translations(&mut for_ko, "ko");
+        assert!(for_ko.iter().all(|l| l.translation.is_none()));
+
+        let mut for_en = netease.clone();
+        strip_foreign_translations(&mut for_en, "en");
+        assert!(for_en.iter().all(|l| l.translation.is_none()));
+
+        let mut for_zh = netease;
+        strip_foreign_translations(&mut for_zh, "zh-Hans");
+        assert_eq!(for_zh[0].translation.as_deref(), Some("呼唤你的名字"));
+        assert_eq!(for_zh[1].translation, None);
+        assert_eq!(for_zh[2].translation, None);
+        assert_eq!(for_zh[3].translation.as_deref(), Some("夜空中盛开的烟花"));
+
+        // Matching English track with one stray Chinese credit line drops only the credit line.
+        let mut mixed_credit = vec![
+            line("♪", Some("作词 : 周杰伦")),
+            line("너를 사랑해", Some("I love you through the night")),
+            line("다시 돌아와", Some("Come back to my heart")),
+        ];
+        strip_foreign_translations(&mut mixed_credit, "en");
+        assert_eq!(mixed_credit[0].translation, None);
+        assert_eq!(mixed_credit[1].translation.as_deref(), Some("I love you through the night"));
+        assert_eq!(mixed_credit[2].translation.as_deref(), Some("Come back to my heart"));
     }
 }

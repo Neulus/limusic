@@ -27,11 +27,12 @@ pub fn ai_get_config(state: St<'_>) -> AiConfig {
 }
 
 /// Saves the config. `merge` reads it on every call, so a new provider, model or language
-/// applies from the next lyrics answer; past failures get another go under it.
+/// applies from the next lyrics answer; past failures get another go under it, and the currently
+/// open lyric refreshes in place.
 #[tauri::command]
 pub fn ai_set_config(state: St<'_>, ai: State<'_, Ai>, config: AiConfig) -> Result<(), String> {
     config.validated()?.save(&state.db)?;
-    ai.forget_failures();
+    ai.refresh_current(&state.app);
     Ok(())
 }
 

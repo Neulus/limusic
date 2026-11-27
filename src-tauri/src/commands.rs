@@ -533,6 +533,7 @@ pub async fn set_setting(
     // remounts the route afterwards, so what is already on screen follows without a restart.
     if key == "locale" {
         state.it.set_locale(&value);
+        crate::ai::on_locale_changed(&app); // Fork: re-filter/re-translate open lyrics for new locale
     }
     // Applies to what's fetched from here on: the live queue keeps whatever is already in it.
     if key == "hide_videos" {
