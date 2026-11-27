@@ -36,6 +36,7 @@ mod nativevideo;
 mod notify;
 mod orchestrator;
 mod potoken;
+mod recs;
 mod romanize;
 mod session;
 mod spotify;
@@ -1150,6 +1151,7 @@ pub fn run() {
             app.manage(app_state.clone());
             // Fork: AI lyric translation; spawns nothing until first used.
             ai::init(&handle, &data_dir, app_state.clone());
+            recs::init(&app_state); // Fork: region fallback cache + probe.
 
             app_state.set_auto_pause_enabled(
                 app_state.db.get_setting("auto_pause_other_audio").as_deref() == Some("true"),
@@ -1643,6 +1645,10 @@ pub fn run() {
             ai::commands::ai_translate_now,
             ai::commands::ai_translation_state,
             ai::commands::ai_clear_cache,
+            // Fork: region fallback and recommendations (src-tauri/src/recs).
+            recs::commands::recs_get_config,
+            recs::commands::recs_set_config,
+            recs::commands::recs_status,
         ]))
         .on_window_event(|window, event| {
             // Close-to-tray: ✕ hides the main window and playback keeps running; real quit is

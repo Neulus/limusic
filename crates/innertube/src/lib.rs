@@ -14,6 +14,7 @@ pub mod rustypipe_fallback;
 #[cfg(test)]
 mod test_server;
 pub mod transport;
+pub mod web_fallback;
 
 pub use blocklist::BlockList;
 pub use clients::{
@@ -44,3 +45,4 @@ pub use rustypipe_fallback::{FallbackError, StreamCandidate};
 pub use transport::{
     cookie_sapisid, generate_cpn, without_healing, Error, Healing, InnerTube, Session, Watchtime,
 };
+pub use web_fallback::{visitor_country, WebLockup, WebShelf, WebVideo};

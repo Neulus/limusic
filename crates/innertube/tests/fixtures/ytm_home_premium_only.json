@@ -1,0 +1,123 @@
+{
+ "responseContext": {
+  "visitorData": "CgtUMUozcmxERWNGOCiGz6bYBjIKCgJLUhIEGgAgDA%3D%3D",
+  "serviceTrackingParams": [
+   {
+    "service": "GFEEDBACK",
+    "params": [
+     {
+      "key": "browse_id",
+      "value": "FEmusic_home"
+     },
+     {
+      "key": "browse_id_prefix",
+      "value": ""
+     },
+     {
+      "key": "logged_in",
+      "value": "0"
+     }
+    ]
+   },
+   {
+    "service": "CSI",
+    "params": [
+     {
+      "key": "c",
+      "value": "WEB_REMIX"
+     },
+     {
+      "key": "cver",
+      "value": "1.20260213.01.00"
+     },
+     {
+      "key": "yt_li",
+      "value": "0"
+     },
+     {
+      "key": "GetBrowseHomePage_rid",
+      "value": "0xeab6fe5fcdc5846c"
+     }
+    ]
+   },
+   {
+    "service": "ECATCHER",
+    "params": [
+     {
+      "key": "client.version",
+      "value": "1.20000101"
+     },
+     {
+      "key": "client.name",
+      "value": "WEB_REMIX"
+     }
+    ]
+   }
+  ],
+  "maxAgeSeconds": 300,
+  "responseId": "IhMIvvjwg8GomAMVAplWAR2TKjoS"
+ },
+ "contents": {
+  "singleColumnBrowseResultsRenderer": {
+   "tabs": [
+    {
+     "tabRenderer": {
+      "selected": true,
+      "content": {
+       "sectionListRenderer": {
+        "contents": [
+         {
+          "itemSectionRenderer": {
+           "contents": [
+            {
+             "messageRenderer": {
+              "text": {
+               "runs": [
+                {
+                 "text": "In your area, YouTube Music is only available to Premium members."
+                }
+               ]
+              },
+              "icon": {
+               "iconType": "MUSIC_UNAVAILABLE"
+              },
+              "trackingParams": "CAQQljsYACITCL748IPBqJgDFQKZVgEdkyo6Eg==",
+              "button": {
+               "buttonRenderer": {
+                "style": "STYLE_PRIMARY",
+                "text": {
+                 "runs": [
+                  {
+                   "text": "Get Premium"
+                  }
+                 ]
+                },
+                "trackingParams": "CAUQ1dcFIhMIvvjwg8GomAMVAplWAR2TKjoS",
+                "command": {
+                 "clickTrackingParams": "CAUQ1dcFIhMIvvjwg8GomAMVAplWAR2TKjoSygEEyrMuig==",
+                 "browseEndpoint": {
+                  "browseId": "SPunlimited",
+                  "params": "kgMXShUIBhIRdW5saW1pdGVkLUItbXVzaWM%3D"
+                 }
+                }
+               }
+              }
+             }
+            }
+           ],
+           "trackingParams": "CAMQuy8YACITCL748IPBqJgDFQKZVgEdkyo6Eg=="
+          }
+         }
+        ],
+        "trackingParams": "CAIQui8iEwi--PCDwaiYAxUCmVYBHZMqOhI="
+       }
+      },
+      "tabIdentifier": "FEmusic_home",
+      "trackingParams": "CAEQ8JMBGAAiEwi--PCDwaiYAxUCmVYBHZMqOhI="
+     }
+    }
+   ]
+  }
+ },
+ "trackingParams": "CAAQhGciEwi--PCDwaiYAxUCmVYBHZMqOhLKAQTKsy6K"
+}

@@ -27,19 +27,14 @@ pub async fn search(
     query: String,
     record_history: bool,
 ) -> Result<Vec<SongItem>, String> {
-    let client = state.clients.get(innertube::METADATA_CLIENT).ok_or("metadata client missing")?;
-    let result =
-        state.it.search_songs(client, &query, record_history).await.map_err(|e| e.to_string())?;
-    Ok(result.items)
+    crate::recs::search(&state, &query, record_history).await // Fork
 }
 
 /// Search video uploads only: the Videos shelf and its "Show more" page (#209, #266). Never
 /// records history, the page's other searches already did.
 #[tauri::command]
 pub async fn search_videos(state: St<'_>, query: String) -> Result<Vec<SongItem>, String> {
-    let client = metadata_client(&state)?;
-    let result = state.it.search_videos(client, &query).await.map_err(|e| e.to_string())?;
-    Ok(result.items)
+    crate::recs::search_videos(&state, &query).await // Fork
 }
 
 /// One song or video by id, for a pasted YouTube link (#441). `/next` is the one call that answers
@@ -58,8 +53,7 @@ pub async fn search_all(
     query: String,
     record_history: bool,
 ) -> Result<SearchResults, String> {
-    let client = metadata_client(&state)?;
-    state.it.search_all(client, &query, record_history).await.map_err(|e| e.to_string())
+    crate::recs::search_all(&state, &query, record_history).await // Fork
 }
 
 /// Typeahead completions + a few matching rows, signed in (see `InnerTube::search_suggestions`).
@@ -931,8 +925,7 @@ fn metadata_client(state: &Arc<AppState>) -> Result<&innertube::YouTubeClient, S
 
 #[tauri::command]
 pub async fn get_home(state: St<'_>, params: Option<String>) -> Result<HomePage, String> {
-    let client = metadata_client(&state)?;
-    state.it.home(client, params.as_deref()).await.map_err(|e| e.to_string())
+    crate::recs::home(&state, params.as_deref()).await // Fork
 }
 
 /// Home's Live section (#424): broadcasts on air from official artist channels, most watched
@@ -3038,7 +3031,11 @@ pub async fn release_notes() -> Result<Vec<ReleaseNote>, String> {
     }
     let releases: Vec<GhRelease> = crate::http::client()
         // Fork: build.rs sets LIMUSIC_REPO (upstream's by default, the building repo in CI).
-        .get(concat!("https://api.github.com/repos/", env!("LIMUSIC_REPO"), "/releases?per_page=20"))
+        .get(concat!(
+            "https://api.github.com/repos/",
+            env!("LIMUSIC_REPO"),
+            "/releases?per_page=20"
+        ))
         .header("User-Agent", concat!("Limusic/", env!("CARGO_PKG_VERSION")))
         .header("Accept", "application/vnd.github+json")
         .timeout(std::time::Duration::from_secs(15))

@@ -68,12 +68,14 @@
 	import LyricsSourcesSettings from '$lib/components/LyricsSourcesSettings.svelte';
 	import EnhancedLyricsSettings from '$lib/components/EnhancedLyricsSettings.svelte';
 	import LanguagePicker from '$lib/components/LanguagePicker.svelte';
+	import { AiSettings, RecsSettings, forkTabs, takeForkSettingsTab } from '$lib/fork';
 
 	type TabId = SettingsTab;
 	const TABS = $derived<{ id: TabId; label: string; hint: string; icon: typeof Settings02Icon }[]>([
 		{ id: 'general', label: t('settings.tabs.general'), hint: t('settings.tabs.general_hint'), icon: Settings02Icon },
 		{ id: 'themes', label: t('settings.tabs.themes'), hint: t('settings.tabs.themes_hint'), icon: PaintBoardIcon },
 		{ id: 'playback', label: t('settings.tabs.playback'), hint: t('settings.tabs.playback_hint'), icon: PlayCircleIcon },
+		...forkTabs(),
 		// Only once the service has said it takes contributions (`limusic.available`).
 		...(limusic.available
 			? [{ id: 'contributing' as const, label: t('settings.tabs.contributing'), hint: t('settings.tabs.contributing_hint'), icon: PencilEdit02Icon }]
@@ -160,6 +162,7 @@
 				loadKaraoke();
 			}
 			updateResult = null;
+			tab = takeForkSettingsTab() ?? tab;
 		});
 	});
 
@@ -931,6 +934,8 @@
 					<ScrobbleSettings {settings} />
 				{:else if tab === 'devices'}
 					<DevicesSettings />
+				{:else if tab === 'ai'}
+					<AiSettings />
 				{:else if tab === 'themes'}
 					<AppearanceSettings />
 				{:else}
@@ -1090,6 +1095,7 @@
 								})}
 							</div>
 						</section>
+						<RecsSettings group={GROUP} label={LABEL} />
 						<section class={GROUP}>
 							<h3 class={LABEL}>{t('settings.sections.video')}</h3>
 							<div data-settings-card class={CARD}>

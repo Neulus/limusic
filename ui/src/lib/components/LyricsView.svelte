@@ -75,6 +75,7 @@
 	import * as Popover from '$lib/components/ui/popover';
 	import LyricsSourcePicker from './LyricsSourcePicker.svelte';
 	import KaraokeButton from './KaraokeButton.svelte';
+	import { AiLyricsButton } from '$lib/fork';
 	import { link } from '$lib/link.svelte';
 	import { voices } from '$lib/lyricvoices';
 	import { durationSecs, lyricsFor, setNowLyrics } from '$lib/nowlyrics.svelte';
@@ -682,6 +683,7 @@
 		</div>
 		<!-- Each only on lyrics that have something for it, so neither sits there dead. The mini
 		     player has no footer and follows whatever was chosen here. -->
+		<AiLyricsButton {track} {lyrics} />
 		{#if canTranslate}
 			{@render prefToggle(
 				'translated',

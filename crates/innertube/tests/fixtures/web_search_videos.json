@@ -1,0 +1,296 @@
+{
+ "contents": {
+  "twoColumnSearchResultsRenderer": {
+   "primaryContents": {
+    "sectionListRenderer": {
+     "contents": [
+      {
+       "itemSectionRenderer": {
+        "contents": [
+         {
+          "videoRenderer": {
+           "videoId": "djV11Xbc914",
+           "thumbnail": {
+            "thumbnails": [
+             {
+              "url": "https://i.ytimg.com/vi/djV11Xbc914/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDce3XEpK8vjb6gBN3C3aF3dQUg1g",
+              "width": 360,
+              "height": 202
+             },
+             {
+              "url": "https://i.ytimg.com/vi/djV11Xbc914/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDp2KMOe6PHLdgYnjbX2D9quHVQxw",
+              "width": 720,
+              "height": 404
+             }
+            ]
+           },
+           "title": {
+            "runs": [
+             {
+              "text": "a-ha - Take On Me (Official Video) [4K]"
+             }
+            ]
+           },
+           "longBylineText": {
+            "runs": [
+             {
+              "text": "a-ha",
+              "navigationEndpoint": {
+               "browseEndpoint": {
+                "browseId": "UCeEi1My3KTXHT0SG1JkR9gA",
+                "canonicalBaseUrl": "/channel/UCeEi1My3KTXHT0SG1JkR9gA"
+               }
+              }
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "a-ha",
+              "navigationEndpoint": {
+               "browseEndpoint": {
+                "browseId": "UCeEi1My3KTXHT0SG1JkR9gA",
+                "canonicalBaseUrl": "/channel/UCeEi1My3KTXHT0SG1JkR9gA"
+               }
+              }
+             }
+            ]
+           },
+           "lengthText": {
+            "simpleText": "4:04"
+           },
+           "viewCountText": {
+            "simpleText": "2,542,653,861 views"
+           },
+           "ownerBadges": [
+            {
+             "metadataBadgeRenderer": {
+              "icon": {
+               "iconType": "AUDIO_BADGE"
+              },
+              "style": "BADGE_STYLE_TYPE_VERIFIED_ARTIST",
+              "tooltip": "Official Artist Channel"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "kmDBDn8Ju6w",
+           "thumbnail": {
+            "thumbnails": [
+             {
+              "url": "https://i.ytimg.com/vi/kmDBDn8Ju6w/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLB1ixWVuTHdDWJJIJ6ZxSdCESYpzA",
+              "width": 360,
+              "height": 202
+             },
+             {
+              "url": "https://i.ytimg.com/vi/kmDBDn8Ju6w/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLATPesQQ4e-Bxe9ad3fb0797RbDDA",
+              "width": 720,
+              "height": 404
+             }
+            ]
+           },
+           "title": {
+            "runs": [
+             {
+              "text": "a-ha - Take On Me (Lyrics)"
+             }
+            ]
+           },
+           "longBylineText": {
+            "runs": [
+             {
+              "text": "7clouds Acoustic",
+              "navigationEndpoint": {
+               "browseEndpoint": {
+                "browseId": "UCGbxwH2MOvIHHrkJ4XVFZTQ",
+                "canonicalBaseUrl": "/@7cloudsAcoustic"
+               }
+              }
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "7clouds Acoustic",
+              "navigationEndpoint": {
+               "browseEndpoint": {
+                "browseId": "UCGbxwH2MOvIHHrkJ4XVFZTQ",
+                "canonicalBaseUrl": "/@7cloudsAcoustic"
+               }
+              }
+             }
+            ]
+           },
+           "lengthText": {
+            "simpleText": "3:47"
+           },
+           "viewCountText": {
+            "simpleText": "4,287,573 views"
+           },
+           "ownerBadges": []
+          }
+         },
+         {
+          "shelfRenderer": {
+           "title": {
+            "simpleText": "People also watched"
+           }
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "-iKeUC5_Wyw",
+           "thumbnail": {
+            "thumbnails": [
+             {
+              "url": "https://i.ytimg.com/vi/-iKeUC5_Wyw/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDKygHQU4iMmnXqeu0STPdOOuLrDg",
+              "width": 360,
+              "height": 202
+             },
+             {
+              "url": "https://i.ytimg.com/vi/-iKeUC5_Wyw/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDBqIe10hOGFVaHPgNSEhLwEDnmCA",
+              "width": 720,
+              "height": 404
+             }
+            ]
+           },
+           "title": {
+            "runs": [
+             {
+              "text": "Take on Me (Video Version) [2015 Remaster]"
+             }
+            ]
+           },
+           "longBylineText": {
+            "runs": [
+             {
+              "text": "a-ha",
+              "navigationEndpoint": {
+               "browseEndpoint": {
+                "browseId": "UCeEi1My3KTXHT0SG1JkR9gA",
+                "canonicalBaseUrl": "/channel/UCeEi1My3KTXHT0SG1JkR9gA"
+               }
+              }
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "a-ha",
+              "navigationEndpoint": {
+               "browseEndpoint": {
+                "browseId": "UCeEi1My3KTXHT0SG1JkR9gA",
+                "canonicalBaseUrl": "/channel/UCeEi1My3KTXHT0SG1JkR9gA"
+               }
+              }
+             }
+            ]
+           },
+           "lengthText": {
+            "simpleText": "3:45"
+           },
+           "viewCountText": {
+            "simpleText": "4,646,295 views"
+           },
+           "ownerBadges": [
+            {
+             "metadataBadgeRenderer": {
+              "icon": {
+               "iconType": "AUDIO_BADGE"
+              },
+              "style": "BADGE_STYLE_TYPE_VERIFIED_ARTIST",
+              "tooltip": "Official Artist Channel"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "MIgK3zOk0zg",
+           "thumbnail": {
+            "thumbnails": [
+             {
+              "url": "https://i.ytimg.com/vi/MIgK3zOk0zg/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAT5S-VfUphuQZtOkOFth2O_xWU9g",
+              "width": 360,
+              "height": 202
+             },
+             {
+              "url": "https://i.ytimg.com/vi/MIgK3zOk0zg/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLD2XIIdtp2t_Patl0b0q3ogMf7_QA",
+              "width": 720,
+              "height": 404
+             }
+            ]
+           },
+           "title": {
+            "runs": [
+             {
+              "text": "Take on Me"
+             }
+            ]
+           },
+           "longBylineText": {
+            "runs": [
+             {
+              "text": "a-ha",
+              "navigationEndpoint": {
+               "browseEndpoint": {
+                "browseId": "UCeEi1My3KTXHT0SG1JkR9gA",
+                "canonicalBaseUrl": "/channel/UCeEi1My3KTXHT0SG1JkR9gA"
+               }
+              }
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "a-ha",
+              "navigationEndpoint": {
+               "browseEndpoint": {
+                "browseId": "UCeEi1My3KTXHT0SG1JkR9gA",
+                "canonicalBaseUrl": "/channel/UCeEi1My3KTXHT0SG1JkR9gA"
+               }
+              }
+             }
+            ]
+           },
+           "lengthText": {
+            "simpleText": "3:49"
+           },
+           "viewCountText": {
+            "simpleText": "26,650,269 views"
+           },
+           "ownerBadges": [
+            {
+             "metadataBadgeRenderer": {
+              "icon": {
+               "iconType": "AUDIO_BADGE"
+              },
+              "style": "BADGE_STYLE_TYPE_VERIFIED_ARTIST",
+              "tooltip": "Official Artist Channel"
+             }
+            }
+           ]
+          }
+         }
+        ]
+       }
+      },
+      {
+       "continuationItemRenderer": {
+        "trigger": "CONTINUATION_TRIGGER_ON_ITEM_SHOWN"
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

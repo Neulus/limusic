@@ -1,0 +1,1208 @@
+{
+ "contents": {
+  "twoColumnBrowseResultsRenderer": {
+   "tabs": [
+    {
+     "tabRenderer": {
+      "title": "Home",
+      "selected": true,
+      "content": {
+       "richGridRenderer": {
+        "contents": [
+         {
+          "richSectionRenderer": {
+           "content": {
+            "richShelfRenderer": {
+             "title": {
+              "simpleText": "Today's Biggest Hits"
+             },
+             "contents": [
+              {
+               "richItemRenderer": {
+                "content": {
+                 "lockupViewModel": {
+                  "contentId": "RDCLAK5uy_l7wbVbkC-dG5fyEQQsBfjm_z3dLAhYyvo",
+                  "contentType": "LOCKUP_CONTENT_TYPE_STATION",
+                  "metadata": {
+                   "lockupMetadataViewModel": {
+                    "title": {
+                     "content": "K-HITLIST"
+                    },
+                    "metadata": {
+                     "contentMetadataViewModel": {
+                      "metadataRows": [
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "YouTube Music",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 13,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CMEEENHEDCITCJP01bjBqJgDFd5GDwIdsjgU5jIGZy1oaWdoygEEpkTnhQ==",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/music",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UC-9-kyTW8ZkZNDHQJ6FgpwQ",
+                                "canonicalBaseUrl": "/music"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 13,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            }
+                           ]
+                          }
+                         },
+                         {
+                          "text": {
+                           "content": "Playlist",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 8,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CMEEENHEDCITCJP01bjBqJgDFd5GDwIdsjgU5jIGZy1oaWdoygEEpkTnhQ==",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/music",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UC-9-kyTW8ZkZNDHQJ6FgpwQ",
+                                "canonicalBaseUrl": "/music"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 8,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            }
+                           ]
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "Updated today"
+                          }
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  },
+                  "contentImage": {
+                   "collectionThumbnailViewModel": {
+                    "primaryThumbnail": {
+                     "thumbnailViewModel": {
+                      "image": {
+                       "sources": [
+                        {
+                         "url": "https://i9.ytimg.com/s_p/RDCLAK5uy_l7wbVbkC-dG5fyEQQsBfjm_z3dLAhYyvo/mqdefault.jpg?sqp=CNTPptgGir7X7AMICKOQo9gGEAE=&rs=AOn4CLAXoJ2rCc6T3Qu2CgVHbIZPX56csw&v=1795737635",
+                         "width": 180,
+                         "height": 180
+                        },
+                        {
+                         "url": "https://i9.ytimg.com/s_p/RDCLAK5uy_l7wbVbkC-dG5fyEQQsBfjm_z3dLAhYyvo/sddefault.jpg?sqp=CNTPptgGir7X7AMICKOQo9gGEAE=&rs=AOn4CLBXux8FDqcZP48wkvmD2ITqHTYcbQ&v=1795737635",
+                         "width": 640,
+                         "height": 640
+                        }
+                       ]
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              },
+              {
+               "richItemRenderer": {
+                "content": {
+                 "lockupViewModel": {
+                  "contentId": "RDCLAK5uy_nMqMWmqwZwDvMcqcAohgO_Dp_7zT1nSC8",
+                  "contentType": "LOCKUP_CONTENT_TYPE_STATION",
+                  "metadata": {
+                   "lockupMetadataViewModel": {
+                    "title": {
+                     "content": "BEAT ON"
+                    },
+                    "metadata": {
+                     "contentMetadataViewModel": {
+                      "metadataRows": [
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "YouTube Music",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 13,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CLwEENHEDCITCJP01bjBqJgDFd5GDwIdsjgU5jIGZy1oaWdoygEEpkTnhQ==",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/music",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UC-9-kyTW8ZkZNDHQJ6FgpwQ",
+                                "canonicalBaseUrl": "/music"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 13,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            }
+                           ]
+                          }
+                         },
+                         {
+                          "text": {
+                           "content": "Playlist",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 8,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CLwEENHEDCITCJP01bjBqJgDFd5GDwIdsjgU5jIGZy1oaWdoygEEpkTnhQ==",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/music",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UC-9-kyTW8ZkZNDHQJ6FgpwQ",
+                                "canonicalBaseUrl": "/music"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 8,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            }
+                           ]
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "Updated today"
+                          }
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  },
+                  "contentImage": {
+                   "collectionThumbnailViewModel": {
+                    "primaryThumbnail": {
+                     "thumbnailViewModel": {
+                      "image": {
+                       "sources": [
+                        {
+                         "url": "https://i9.ytimg.com/s_p/RDCLAK5uy_nMqMWmqwZwDvMcqcAohgO_Dp_7zT1nSC8/mqdefault.jpg?sqp=CNTPptgGir7X7AMICLGRo9gGEAE=&rs=AOn4CLCX2e6A_rJRD_URvc8uD6nSyOtEbw&v=1795737777",
+                         "width": 180,
+                         "height": 180
+                        },
+                        {
+                         "url": "https://i9.ytimg.com/s_p/RDCLAK5uy_nMqMWmqwZwDvMcqcAohgO_Dp_7zT1nSC8/sddefault.jpg?sqp=CNTPptgGir7X7AMICLGRo9gGEAE=&rs=AOn4CLAYQkyi_I7RYbTjEY2qY3LUJvk99Q&v=1795737777",
+                         "width": 640,
+                         "height": 640
+                        }
+                       ]
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              },
+              {
+               "richItemRenderer": {
+                "content": {
+                 "lockupViewModel": {
+                  "contentId": "RDCLAK5uy_m9ty3WvAucm7-5KsKdro9_HnocE8LSS9o",
+                  "contentType": "LOCKUP_CONTENT_TYPE_STATION",
+                  "metadata": {
+                   "lockupMetadataViewModel": {
+                    "title": {
+                     "content": "감성 ON"
+                    },
+                    "metadata": {
+                     "contentMetadataViewModel": {
+                      "metadataRows": [
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "YouTube Music",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 13,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CLcEENHEDCITCJP01bjBqJgDFd5GDwIdsjgU5jIGZy1oaWdoygEEpkTnhQ==",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/music",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UC-9-kyTW8ZkZNDHQJ6FgpwQ",
+                                "canonicalBaseUrl": "/music"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 13,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            }
+                           ]
+                          }
+                         },
+                         {
+                          "text": {
+                           "content": "Playlist",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 8,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CLcEENHEDCITCJP01bjBqJgDFd5GDwIdsjgU5jIGZy1oaWdoygEEpkTnhQ==",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/music",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UC-9-kyTW8ZkZNDHQJ6FgpwQ",
+                                "canonicalBaseUrl": "/music"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 8,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            }
+                           ]
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "Updated today"
+                          }
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  },
+                  "contentImage": {
+                   "collectionThumbnailViewModel": {
+                    "primaryThumbnail": {
+                     "thumbnailViewModel": {
+                      "image": {
+                       "sources": [
+                        {
+                         "url": "https://i9.ytimg.com/s_p/RDCLAK5uy_m9ty3WvAucm7-5KsKdro9_HnocE8LSS9o/mqdefault.jpg?sqp=CNTPptgGir7X7AMICKHPo9gGEAE=&rs=AOn4CLBfyFjgLlBXATsBjdMDcvDwsCQu9w&v=1795745697",
+                         "width": 180,
+                         "height": 180
+                        },
+                        {
+                         "url": "https://i9.ytimg.com/s_p/RDCLAK5uy_m9ty3WvAucm7-5KsKdro9_HnocE8LSS9o/sddefault.jpg?sqp=CNTPptgGir7X7AMICKHPo9gGEAE=&rs=AOn4CLBVg61ko2Lsm1_c2mURtf3GbQA5IA&v=1795745697",
+                         "width": 640,
+                         "height": 640
+                        }
+                       ]
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             ]
+            }
+           }
+          }
+         },
+         {
+          "richSectionRenderer": {
+           "content": {
+            "richShelfRenderer": {
+             "title": {
+              "simpleText": "Top Charts"
+             },
+             "contents": [
+              {
+               "richItemRenderer": {
+                "content": {
+                 "lockupViewModel": {
+                  "contentId": "PL4fGSI1pDJn6jXS_Tv_N9B8Z0HTRVJE0m",
+                  "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                  "metadata": {
+                   "lockupMetadataViewModel": {
+                    "title": {
+                     "content": "Top 100 Songs South Korea"
+                    },
+                    "metadata": {
+                     "contentMetadataViewModel": {
+                      "metadataRows": [
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "YouTube Music Global Charts",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 27,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CIYEENLEDCITCJP01bjBqJgDFd5GDwIdsjgU5jIGZy1oaWdoygEEpkTnhQ==",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/channel/UCrKZcyOJVWnJ60zM1XWllNw",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UCrKZcyOJVWnJ60zM1XWllNw",
+                                "canonicalBaseUrl": "/channel/UCrKZcyOJVWnJ60zM1XWllNw"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 27,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            }
+                           ]
+                          }
+                         },
+                         {
+                          "text": {
+                           "content": "Playlist",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 8,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CIYEENLEDCITCJP01bjBqJgDFd5GDwIdsjgU5jIGZy1oaWdoygEEpkTnhQ==",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/channel/UCrKZcyOJVWnJ60zM1XWllNw",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UCrKZcyOJVWnJ60zM1XWllNw",
+                                "canonicalBaseUrl": "/channel/UCrKZcyOJVWnJ60zM1XWllNw"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 8,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            }
+                           ]
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "Updated today"
+                          }
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  },
+                  "contentImage": {
+                   "collectionThumbnailViewModel": {
+                    "primaryThumbnail": {
+                     "thumbnailViewModel": {
+                      "image": {
+                       "sources": [
+                        {
+                         "url": "https://i.ytimg.com/vi/GxChUrrY4bc/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLCDBHGYKljc_p3k4NV8TjCS2uMPMg",
+                         "width": 480,
+                         "height": 270
+                        }
+                       ]
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              },
+              {
+               "richItemRenderer": {
+                "content": {
+                 "lockupViewModel": {
+                  "contentId": "PL4fGSI1pDJn5S09aId3dUGp40ygUqmPGc",
+                  "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                  "metadata": {
+                   "lockupMetadataViewModel": {
+                    "title": {
+                     "content": "Top 100 Music Videos South Korea"
+                    },
+                    "metadata": {
+                     "contentMetadataViewModel": {
+                      "metadataRows": [
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "YouTube Music Global Charts",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 27,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CIEEENLEDCITCJP01bjBqJgDFd5GDwIdsjgU5jIGZy1oaWdoygEEpkTnhQ==",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/channel/UCrKZcyOJVWnJ60zM1XWllNw",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UCrKZcyOJVWnJ60zM1XWllNw",
+                                "canonicalBaseUrl": "/channel/UCrKZcyOJVWnJ60zM1XWllNw"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 27,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            }
+                           ]
+                          }
+                         },
+                         {
+                          "text": {
+                           "content": "Playlist",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 8,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CIEEENLEDCITCJP01bjBqJgDFd5GDwIdsjgU5jIGZy1oaWdoygEEpkTnhQ==",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/channel/UCrKZcyOJVWnJ60zM1XWllNw",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UCrKZcyOJVWnJ60zM1XWllNw",
+                                "canonicalBaseUrl": "/channel/UCrKZcyOJVWnJ60zM1XWllNw"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 8,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            }
+                           ]
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "Updated today"
+                          }
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  },
+                  "contentImage": {
+                   "collectionThumbnailViewModel": {
+                    "primaryThumbnail": {
+                     "thumbnailViewModel": {
+                      "image": {
+                       "sources": [
+                        {
+                         "url": "https://i.ytimg.com/vi/GxChUrrY4bc/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLCDBHGYKljc_p3k4NV8TjCS2uMPMg",
+                         "width": 480,
+                         "height": 270
+                        }
+                       ]
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              },
+              {
+               "richItemRenderer": {
+                "content": {
+                 "lockupViewModel": {
+                  "contentId": "OLAK5uy_kdG4yl_RFDiVHXaqZaSFX1Gqenh8A98pM",
+                  "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                  "metadata": {
+                   "lockupMetadataViewModel": {
+                    "title": {
+                     "content": "Trending 20 South Korea"
+                    },
+                    "metadata": {
+                     "contentMetadataViewModel": {
+                      "metadataRows": [
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "Playlist"
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "Updated today"
+                          }
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  },
+                  "contentImage": {
+                   "collectionThumbnailViewModel": {
+                    "primaryThumbnail": {
+                     "thumbnailViewModel": {
+                      "image": {
+                       "sources": [
+                        {
+                         "url": "https://i.ytimg.com/vi/IQI2qaqHFlg/hqdefault.jpg?sqp=-oaymwEXCOADEI4CSFryq4qpAwkIARUAAIhCGAE=&rs=AOn4CLCXiNSkNPP5Luh-ykCvdrj3iDkHTg",
+                         "width": 480,
+                         "height": 270
+                        }
+                       ]
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             ]
+            }
+           }
+          }
+         },
+         {
+          "richSectionRenderer": {
+           "content": {
+            "richShelfRenderer": {
+             "title": {
+              "runs": [
+               {
+                "text": "이번주 베스트"
+               }
+              ]
+             },
+             "contents": [
+              {
+               "richItemRenderer": {
+                "content": {
+                 "lockupViewModel": {
+                  "contentId": "c8LmsX4xMvs",
+                  "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                  "metadata": {
+                   "lockupMetadataViewModel": {
+                    "title": {
+                     "content": "[MV] KIIRAS(키라스) _ OVER U"
+                    },
+                    "metadata": {
+                     "contentMetadataViewModel": {
+                      "metadataRows": [
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "1theK (원더케이)",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 12,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CKkBENTEDCITCJP01bjBqJgDFd5GDwIdsjgU5soBBKZE54U=",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/@1theK",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UCweOkPb1wVVH0Q0Tlj4a5Pw",
+                                "canonicalBaseUrl": "/@1theK"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 12,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            },
+                            {
+                             "startIndex": 12,
+                             "styleRunExtensions": {
+                              "styleRunColorMapExtension": {
+                               "colorMap": [
+                                {
+                                 "key": "USER_INTERFACE_THEME_LIGHT",
+                                 "value": 4284506208
+                                },
+                                {
+                                 "key": "USER_INTERFACE_THEME_DARK",
+                                 "value": 4289374890
+                                }
+                               ]
+                              }
+                             }
+                            }
+                           ],
+                           "attachmentRuns": [
+                            {
+                             "startIndex": 12,
+                             "length": 0,
+                             "element": {
+                              "type": {
+                               "imageType": {
+                                "image": {
+                                 "sources": [
+                                  {
+                                   "clientResource": {
+                                    "imageName": "CHECK_CIRCLE_FILLED"
+                                   },
+                                   "width": 14,
+                                   "height": 14
+                                  }
+                                 ]
+                                }
+                               }
+                              },
+                              "properties": {
+                               "layoutProperties": {
+                                "height": {
+                                 "value": 14,
+                                 "unit": "DIMENSION_UNIT_POINT"
+                                },
+                                "width": {
+                                 "value": 14,
+                                 "unit": "DIMENSION_UNIT_POINT"
+                                },
+                                "margin": {
+                                 "left": {
+                                  "value": 4,
+                                  "unit": "DIMENSION_UNIT_POINT"
+                                 }
+                                }
+                               }
+                              }
+                             },
+                             "alignment": "ALIGNMENT_VERTICAL_CENTER"
+                            }
+                           ]
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "39K views"
+                          }
+                         },
+                         {
+                          "text": {
+                           "content": "1 day ago"
+                          },
+                          "accessibilityLabel": "1 day ago"
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  },
+                  "contentImage": {
+                   "thumbnailViewModel": {
+                    "image": {
+                     "sources": [
+                      {
+                       "url": "https://i.ytimg.com/vi/c8LmsX4xMvs/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLA9lQvXcJiWDMxoHYa5_LBFJzlkvA",
+                       "width": 360,
+                       "height": 202
+                      },
+                      {
+                       "url": "https://i.ytimg.com/vi/c8LmsX4xMvs/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDiZzxe1qUDBAy-4vqywHg46fbaLQ",
+                       "width": 720,
+                       "height": 404
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              },
+              {
+               "richItemRenderer": {
+                "content": {
+                 "lockupViewModel": {
+                  "contentId": "p_SVqZWJEcc",
+                  "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                  "metadata": {
+                   "lockupMetadataViewModel": {
+                    "title": {
+                     "content": "[MV] #Annyeong(#안녕) - Piano(피아노(2026) : 저 사람을 원하고 사모하다.)"
+                    },
+                    "metadata": {
+                     "contentMetadataViewModel": {
+                      "metadataRows": [
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "SUPER SOUND Bugs!",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 17,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CJ4BENTEDCITCJP01bjBqJgDFd5GDwIdsjgU5soBBKZE54U=",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/@Bugscorporation",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UC9PVYlrwFSlqG7w8TDsqRvQ",
+                                "canonicalBaseUrl": "/@Bugscorporation"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 17,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            },
+                            {
+                             "startIndex": 17,
+                             "styleRunExtensions": {
+                              "styleRunColorMapExtension": {
+                               "colorMap": [
+                                {
+                                 "key": "USER_INTERFACE_THEME_LIGHT",
+                                 "value": 4284506208
+                                },
+                                {
+                                 "key": "USER_INTERFACE_THEME_DARK",
+                                 "value": 4289374890
+                                }
+                               ]
+                              }
+                             }
+                            }
+                           ],
+                           "attachmentRuns": [
+                            {
+                             "startIndex": 17,
+                             "length": 0,
+                             "element": {
+                              "type": {
+                               "imageType": {
+                                "image": {
+                                 "sources": [
+                                  {
+                                   "clientResource": {
+                                    "imageName": "CHECK_CIRCLE_FILLED"
+                                   },
+                                   "width": 14,
+                                   "height": 14
+                                  }
+                                 ]
+                                }
+                               }
+                              },
+                              "properties": {
+                               "layoutProperties": {
+                                "height": {
+                                 "value": 14,
+                                 "unit": "DIMENSION_UNIT_POINT"
+                                },
+                                "width": {
+                                 "value": 14,
+                                 "unit": "DIMENSION_UNIT_POINT"
+                                },
+                                "margin": {
+                                 "left": {
+                                  "value": 4,
+                                  "unit": "DIMENSION_UNIT_POINT"
+                                 }
+                                }
+                               }
+                              }
+                             },
+                             "alignment": "ALIGNMENT_VERTICAL_CENTER"
+                            }
+                           ]
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "17K views"
+                          }
+                         },
+                         {
+                          "text": {
+                           "content": "1 day ago"
+                          },
+                          "accessibilityLabel": "1 day ago"
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  },
+                  "contentImage": {
+                   "thumbnailViewModel": {
+                    "image": {
+                     "sources": [
+                      {
+                       "url": "https://i.ytimg.com/vi/p_SVqZWJEcc/hqdefault.jpg?sqp=-oaymwEcCOADEI4CSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLABG9BrzIO-h2WeHh0tgrdGyrR2EA",
+                       "width": 480,
+                       "height": 270
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              },
+              {
+               "richItemRenderer": {
+                "content": {
+                 "lockupViewModel": {
+                  "contentId": "4EFxXjiWDOM",
+                  "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                  "metadata": {
+                   "lockupMetadataViewModel": {
+                    "title": {
+                     "content": "BIGBANG - ‘기립 (GiiiRIP)’ FILM"
+                    },
+                    "metadata": {
+                     "contentMetadataViewModel": {
+                      "metadataRows": [
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "BIGBANG",
+                           "commandRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 7,
+                             "onTap": {
+                              "innertubeCommand": {
+                               "clickTrackingParams": "CJMBENTEDCITCJP01bjBqJgDFd5GDwIdsjgU5soBBKZE54U=",
+                               "commandMetadata": {
+                                "webCommandMetadata": {
+                                 "url": "/channel/UCzw-C7fNfs018R1FzIKnlaA",
+                                 "webPageType": "WEB_PAGE_TYPE_CHANNEL",
+                                 "rootVe": 3611,
+                                 "apiUrl": "/youtubei/v1/browse"
+                                }
+                               },
+                               "browseEndpoint": {
+                                "browseId": "UCzw-C7fNfs018R1FzIKnlaA",
+                                "canonicalBaseUrl": "/channel/UCzw-C7fNfs018R1FzIKnlaA"
+                               }
+                              }
+                             }
+                            }
+                           ],
+                           "styleRuns": [
+                            {
+                             "startIndex": 0,
+                             "length": 7,
+                             "weightLabel": "FONT_WEIGHT_NORMAL"
+                            },
+                            {
+                             "startIndex": 7,
+                             "styleRunExtensions": {
+                              "styleRunColorMapExtension": {
+                               "colorMap": [
+                                {
+                                 "key": "USER_INTERFACE_THEME_DARK",
+                                 "value": 4289374890
+                                },
+                                {
+                                 "key": "USER_INTERFACE_THEME_LIGHT",
+                                 "value": 4284506208
+                                }
+                               ]
+                              }
+                             }
+                            }
+                           ],
+                           "attachmentRuns": [
+                            {
+                             "startIndex": 7,
+                             "length": 0,
+                             "element": {
+                              "type": {
+                               "imageType": {
+                                "image": {
+                                 "sources": [
+                                  {
+                                   "clientResource": {
+                                    "imageName": "AUDIO_BADGE"
+                                   },
+                                   "width": 14,
+                                   "height": 14
+                                  }
+                                 ]
+                                }
+                               }
+                              },
+                              "properties": {
+                               "layoutProperties": {
+                                "height": {
+                                 "value": 14,
+                                 "unit": "DIMENSION_UNIT_POINT"
+                                },
+                                "width": {
+                                 "value": 14,
+                                 "unit": "DIMENSION_UNIT_POINT"
+                                },
+                                "margin": {
+                                 "left": {
+                                  "value": 4,
+                                  "unit": "DIMENSION_UNIT_POINT"
+                                 }
+                                }
+                               }
+                              }
+                             },
+                             "alignment": "ALIGNMENT_VERTICAL_CENTER"
+                            }
+                           ]
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "metadataParts": [
+                         {
+                          "text": {
+                           "content": "3.6M views"
+                          }
+                         },
+                         {
+                          "text": {
+                           "content": "2 days ago"
+                          },
+                          "accessibilityLabel": "2 days ago"
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  },
+                  "contentImage": {
+                   "thumbnailViewModel": {
+                    "image": {
+                     "sources": [
+                      {
+                       "url": "https://i.ytimg.com/vi/4EFxXjiWDOM/hq720.jpg?sqp=-oaymwEcCOgCEMoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDd4nlmDKFLF8OUX2LystBzItkRwQ",
+                       "width": 360,
+                       "height": 202
+                      },
+                      {
+                       "url": "https://i.ytimg.com/vi/4EFxXjiWDOM/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLADTC940PH2e3WItKLb7kcS-JIBzA",
+                       "width": 720,
+                       "height": 404
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             ]
+            }
+           }
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   ]
+  }
+ }
+}

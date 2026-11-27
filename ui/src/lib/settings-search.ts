@@ -18,6 +18,7 @@ export type SettingsTab =
 	| 'discord'
 	| 'scrobbling'
 	| 'devices'
+	| 'ai' // fork: AI translation ($lib/fork), rows not indexed
 	| 'data'
 	| 'about';
 

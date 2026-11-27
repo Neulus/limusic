@@ -1414,6 +1414,7 @@ impl AppState {
         }
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let video_id = seed.video_id.clone();
+        let (seed_title, seed_artists) = (seed.title.clone(), seed.artists.clone()); // Fork
         let sticky = self.sticky_shuffle();
 
         // A local file isn't a videoId YouTube has ever heard of: it has no radio, and asking for
@@ -1459,22 +1460,14 @@ impl AppState {
             return;
         }
 
-        // Hydrate up-next radio (context/08) — non-fatal if it fails. Seed the radio playlist
-        // directly (`RDAMVM<videoId>`): a bare next(videoId) returns only the seed song + an
-        // automixPreviewVideoRenderer, so the queue would never grow past one track.
-        let radio_id = format!("RDAMVM{video_id}");
-        let hydrated = self
-            .it
-            .next(
-                self.clients.get(innertube::METADATA_CLIENT).unwrap(),
-                Some(&video_id),
-                Some(&radio_id),
-            )
-            .await;
+        // Hydrate up-next radio (context/08) — non-fatal if it fails.
+        // Fork: region fallback + third-party radio when YTM returns only the seed row.
+        let hydrated =
+            crate::recs::hydrate_radio(self, &video_id, &seed_title, &seed_artists).await;
         self.end_hydration(gen).await; // autoplay may top this queue up from here on
         match hydrated {
-            Ok(mut next) => {
-                self.freshen_radio(&mut next.items);
+            Ok(mut items) => {
+                self.freshen_radio(&mut items);
                 let mut q = self.queue.lock().await;
                 if self.generation.load(Ordering::SeqCst) != gen {
                     return; // superseded
@@ -1484,7 +1477,7 @@ impl AppState {
                 let mut seen: HashSet<String> =
                     q.items.iter().map(|i| i.video_id.clone()).collect();
                 let had_album = q.items.get(q.current).is_some_and(|i| i.album.is_some());
-                for item in next.items {
+                for item in items {
                     if seen.insert(item.video_id.clone()) {
                         q.items.push(item);
                     } else if let Some(have) =
@@ -1693,19 +1686,18 @@ impl AppState {
                     Some(pl) => (None, pl),
                     // No radio button on the header: fall back to a radio on this artist's most
                     // played track, which is roughly what that button seeds anyway.
-                    None => {
-                        let top = page.top_songs.first().ok_or("This artist has no radio.")?;
-                        (Some(top.video_id.clone()), format!("RDAMVM{}", top.video_id))
-                    }
+                    None => crate::recs::artist_seed(self, &page).await?, // Fork
                 }
             }
             other => return Err(format!("unknown radio kind: {other}")),
         };
 
-        let (mut items, seed) = self.fetch_radio(video_id.as_deref(), &playlist_id).await?;
-        // The seed song comes back inside the first page (usually first, but the panel decides):
-        // start there so a radio on song X actually opens on X. Only what follows it is reordered,
-        // and a radio with no seed song (artist, album, playlist) is reordered whole.
+        let (mut items, seed) =
+            crate::recs::start_radio(self, video_id.as_deref(), &playlist_id, name.as_deref())
+                .await?; // Fork
+                         // The seed song comes back inside the first page (usually first, but the panel decides):
+                         // start there so a radio on song X actually opens on X. Only what follows it is reordered,
+                         // and a radio with no seed song (artist, album, playlist) is reordered whole.
         let seed_at = video_id.as_ref().and_then(|v| items.iter().position(|i| &i.video_id == v));
         self.freshen_radio(&mut items[seed_at.map_or(0, |i| i + 1)..]);
         let title = name.map(|n| format!("{n} Radio"));
@@ -1748,7 +1740,7 @@ impl AppState {
     /// ponytail: two rungs, not Metrolist's three — the third scrapes the Related tab, which needs
     /// a whole endpoint + an ATV-only filter to salvage the cases these two already miss. Add it
     /// if songs turn up that reach here and still come back empty.
-    async fn fetch_radio(
+    pub(crate) async fn fetch_radio(
         &self,
         video_id: Option<&str>,
         playlist_id: &str,
@@ -4223,7 +4215,7 @@ impl AppState {
         if !self.autoplay_enabled() || self.lt.is_guest().await {
             return 0;
         }
-        let (last_video, seed) = {
+        let (last, seed, existing, tail_artists) = {
             let q = self.queue.lock().await;
             if q.hydrating == Some(gen) {
                 // This queue's own `play_song` is already fetching its radio (#255). Keyed to the
@@ -4245,8 +4237,29 @@ impl AppState {
                 return 0;
             }
             let seed = q.radio_seed.clone().unwrap_or_else(|| format!("RDAMVM{}", last.video_id));
-            (last.video_id.clone(), seed)
+            let existing: HashSet<String> = q.items.iter().map(|i| i.video_id.clone()).collect();
+            let tail_artists: Vec<String> =
+                q.items.iter().rev().take(2).rev().map(|i| i.artists.clone()).collect();
+            (last.clone(), seed, existing, tail_artists)
         };
+        let last_video = last.video_id.clone();
+        // Fork: `Prefer` mode asks third-party sources ahead of YouTube's radio.
+        let prefer = crate::recs::autoplay_batch(
+            self,
+            &last,
+            &seed,
+            &existing,
+            &tail_artists,
+            AUTOPLAY_BATCH,
+            true,
+        )
+        .await;
+        if !prefer.is_empty() {
+            let added = self.absorb_radio(prefer, gen, &seed, AUTOPLAY_BATCH).await;
+            if added > 0 {
+                return added;
+            }
+        }
         let Some(client) = self.clients.get(innertube::METADATA_CLIENT) else { return 0 };
         // Snapshot → network → re-lock, same discipline as `prime_lookahead`; the generation check
         // between them is what makes it safe, and `absorb_radio` dedupes against the queue as it
@@ -4255,10 +4268,14 @@ impl AppState {
             Ok(next) => next.items,
             Err(e) => {
                 tracing::warn!(error = %e, "autoplay radio fetch failed");
-                return 0;
+                Vec::new()
             }
         };
-        let added = self.absorb_radio(fresh, gen, &seed, AUTOPLAY_BATCH).await;
+        let added = if fresh.is_empty() {
+            0
+        } else {
+            self.absorb_radio(fresh, gen, &seed, AUTOPLAY_BATCH).await
+        };
         if added > 0 {
             return added;
         }
@@ -4270,14 +4287,31 @@ impl AppState {
         if self.generation.load(Ordering::SeqCst) != gen {
             return 0; // user moved on; a second fetch would be thrown away too
         }
-        if crate::blocked::list(&self.db).is_empty() {
-            return 0;
+        if !crate::blocked::list(&self.db).is_empty() {
+            let song_seed = format!("RDAMVM{last_video}");
+            if let Ok((fresh, esc_seed)) = self.fetch_radio(Some(&last_video), &song_seed).await {
+                let added = self.absorb_radio(fresh, gen, &esc_seed, AUTOPLAY_BATCH).await;
+                if added > 0 {
+                    return added;
+                }
+            }
         }
-        let song_seed = format!("RDAMVM{last_video}");
-        let Ok((fresh, seed)) = self.fetch_radio(Some(&last_video), &song_seed).await else {
-            return 0;
-        };
-        self.absorb_radio(fresh, gen, &seed, AUTOPLAY_BATCH).await
+        // Fork: region fallback when YouTube's own radio returned only the seed song (or failed).
+        let fallback = crate::recs::autoplay_batch(
+            self,
+            &last,
+            &seed,
+            &existing,
+            &tail_artists,
+            AUTOPLAY_BATCH,
+            false,
+        )
+        .await;
+        if fallback.is_empty() {
+            0
+        } else {
+            self.absorb_radio(fallback, gen, &seed, AUTOPLAY_BATCH).await
+        }
     }
 
     /// Append a fetched radio page to the tail of the queue and run the bookkeeping that follows.
