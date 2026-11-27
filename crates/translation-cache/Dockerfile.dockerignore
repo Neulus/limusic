@@ -1,0 +1,12 @@
+# Context for crates/translation-cache/Dockerfile (BuildKit picks up <Dockerfile>.dockerignore).
+# Cargo only needs the workspace manifests and member crates; skip the UI, sidecar and build output.
+*
+!Cargo.toml
+!Cargo.lock
+!rustfmt.toml
+!crates
+!src-tauri
+**/target
+**/node_modules
+src-tauri/gen
+src-tauri/vcruntime

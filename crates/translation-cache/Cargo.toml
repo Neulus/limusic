@@ -1,0 +1,29 @@
+[package]
+name = "translation-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Limusic shared AI lyric-translation cache (self-hosted HTTP + SQLite)"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "limusic-translation-cache"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "tracing"] }
+tokio = { workspace = true, features = ["net", "signal"] }
+# Same major as src-tauri: two libsqlite3-sys versions cannot coexist in one workspace (`links`).
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+tower-http = { version = "0.6", features = ["trace"] }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
