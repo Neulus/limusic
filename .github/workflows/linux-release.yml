@@ -283,9 +283,20 @@ jobs:
           # because you run it from ui/.
           # A release candidate builds only what the updater installs. The beta channel is its whole
           # audience, and a deb install can't take an update from it anyway.
-          BUNDLES=appimage,deb; [ "$PRERELEASE" = false ] || BUNDLES=appimage
-          tauri build --bundles "$BUNDLES" --config '{"build":{"beforeBuildCommand":""}}' \
-            --config src-tauri/tauri.fork.conf.json
+          #
+          # Fork: linuxdeploy runs its bundled ancient patchelf over every externalBin, which fails
+          # on (and would corrupt the appended JS bundle of) Bun's single-file limusic-ai binary.
+          # Build the AppDir without externalBin, place limusic-ai straight into usr/bin/ before
+          # fix-appdir-tls.sh repacks and signs the AppImage, and build the .deb separately (dpkg
+          # copies externalBin untouched).
+          tauri build --bundles appimage --config src-tauri/tauri.fork.conf.json \
+            --config '{"build":{"beforeBuildCommand":""},"bundle":{"externalBin":[]}}'
+          install -m 0755 src-tauri/binaries/limusic-ai-x86_64-unknown-linux-gnu \
+            target/release/bundle/appimage/limusic.AppDir/usr/bin/limusic-ai
+          if [ "$PRERELEASE" = false ]; then
+            tauri build --bundles deb --config '{"build":{"beforeBuildCommand":""}}' \
+              --config src-tauri/tauri.fork.conf.json
+          fi
           # Strip the bundled TLS trust stack + gio modules out of the AppDir and repack: they are
           # coupled to the build host's config and leave the webview with no TLS backend anywhere
           # else. Repacking invalidates the bundler's signature, so the script re-signs — which is
