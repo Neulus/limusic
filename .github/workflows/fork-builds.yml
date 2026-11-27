@@ -1,0 +1,134 @@
+name: Fork builds
+
+# Neulus/limusic only, and additive on purpose: upstream merges never touch this file.
+#
+# Upstream cuts a release with scripts/release.sh on a maintainer's machine (Fedora, local rpm,
+# hardcoded repo). This fork has no such machine, so this workflow plays that script's part and
+# hands the real work to the three upstream platform workflows (linux-, windows-, macos-release.yml),
+# which carry the fork's two additions: the AI sidecar step and `--config tauri.fork.conf.json`.
+#
+#   push to master       → dry-run builds of all three; installers land as run artifacts (7 days)
+#   push a tag vX.Y.Z    → publish release vX.Y.Z with an empty latest.json, then build and attach
+#                          all three; the last leg to finish marks it Latest (stable versions) or
+#                          moves the `beta` pointer release (versions with a `-`, e.g. 1.5.0-rc.2)
+#   Run workflow (UI)    → either, by inputs
+#
+# Needs repo secrets TAURI_SIGNING_PRIVATE_KEY (+ _PASSWORD): every leg signs its updater artifact,
+# dry runs included. Optional: LASTFM_API_KEY / LASTFM_API_SECRET secrets, and the repo variable
+# LIMUSIC_TRANSLATION_CACHE_URL (shared AI-translation cache baked in as the default server).
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "website/**"
+      - "assets/**"
+      - "crates/translation-cache/**"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z) to publish, or any branch/sha for a dry run
+        required: true
+        default: master
+        type: string
+      dry_run:
+        description: Build and verify only, upload installers as artifacts, publish nothing
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write # the release and the beta pointer release
+  actions: write # dispatching the three platform workflows
+
+concurrency:
+  group: fork-builds-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve what to build
+        id: what
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            TAG="$INPUT_TAG"; DRY="$INPUT_DRY"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"; DRY=false
+          else
+            # A sha, not the branch name: the legs check out `tag`, and a later push must not
+            # change what this run builds.
+            TAG="$GITHUB_SHA"; DRY=true
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "dry=$DRY" >> "$GITHUB_OUTPUT"
+          echo "building $TAG (dry run: $DRY)"
+
+      - name: Publish the release (tags only)
+        if: steps.what.outputs.dry == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.what.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
+            || { echo "::error::$TAG is not a tag in this repository"; exit 1; }
+          VERSION="$(git show "$TAG:src-tauri/tauri.conf.json" | jq -r .version)"
+          if [ "v$VERSION" != "$TAG" ]; then
+            echo "::error::tauri.conf.json at $TAG says $VERSION. Bump the version (tauri.conf.json + Cargo.toml) before tagging."
+            exit 1
+          fi
+
+          # The beta channel reads one latest.json off a permanent prerelease tagged `beta`, and
+          # every leg fails a release candidate without it (see the end of macos-release.yml).
+          if [[ "$VERSION" == *-* ]] && ! gh release view beta --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create beta --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
+              --target "${{ github.event.repository.default_branch }}" --title "Beta channel" \
+              --notes "Holds latest.json for installs on the beta update channel. Not a release."
+            echo "created the beta pointer release"
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG already exists, re-running the builds against it"
+          else
+            NOTES="$(git tag -l --format='%(contents)' "$TAG")"
+            [ -n "${NOTES//[[:space:]]/}" ] || NOTES="Limusic $VERSION (Neulus fork)"
+            mkdir -p out
+            jq -n --arg v "$VERSION" --arg n "$NOTES" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              '{version: $v, notes: $n, pub_date: $d, platforms: {}}' > out/latest.json
+            PRE=(); [[ "$VERSION" != *-* ]] || PRE=(--prerelease)
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
+              --notes "$NOTES" --latest=false "${PRE[@]}" out/latest.json
+            echo "published $TAG"
+          fi
+
+      - name: Dispatch the platform builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.what.outputs.tag }}
+          DRY: ${{ steps.what.outputs.dry }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          for wf in linux-release.yml windows-release.yml macos-release.yml; do
+            gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$REF" -f tag="$TAG" -f dry_run="$DRY"
+            echo "dispatched $wf for $TAG"
+          done
+          {
+            echo "### Dispatched"
+            echo "Tag \`$TAG\`, dry run: \`$DRY\`. Follow the three runs under Actions:"
+            echo "Linux / Windows / macOS release binaries."
+          } >> "$GITHUB_STEP_SUMMARY"

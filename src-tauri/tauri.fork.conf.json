@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": ["binaries/limusic-ai"]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/Neulus/limusic/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhBMzM2MERGQjI1MkVFQTcKUldTbjdsS3kzMkF6aWxuMEdlc05LaStLT0lZY3FjUmlDdWpCVEVyaFF6ekdnd0R3bUkwSytXR2YK"
+    }
+  }
+}

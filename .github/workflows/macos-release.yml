@@ -204,6 +204,24 @@ jobs:
             echo "::warning::LASTFM_API_KEY / LASTFM_API_SECRET secrets not set, this macOS build ships without Last.fm scrobbling"
           fi
 
+      # Fork (Neulus/limusic): the AI-translation sidecar, compiled by Bun for this runner's target
+      # into src-tauri/binaries/, which src-tauri/tauri.fork.conf.json bundles as an externalBin.
+      # Also points the updater/release links at this repository instead of upstream's.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: sidecar/.bun-version
+      - name: Fork, AI sidecar + repo identity
+        env:
+          TRANSLATION_CACHE_URL: ${{ vars.LIMUSIC_TRANSLATION_CACHE_URL }}
+        run: |
+          set -euo pipefail
+          (cd sidecar && bun install --frozen-lockfile && bun run build)
+          {
+            echo "LIMUSIC_REPO=$GITHUB_REPOSITORY"
+            echo "VITE_LIMUSIC_REPO=$GITHUB_REPOSITORY"
+            echo "LIMUSIC_TRANSLATION_CACHE_URL=$TRANSLATION_CACHE_URL"
+          } >> "$GITHUB_ENV"
+
       # Only the .app. The .dmg and the updater tarball are built further down, from the *fixed and
       # re-signed* bundle: anything tauri packaged here would contain the pre-dylibbundler app.
       #
@@ -218,7 +236,8 @@ jobs:
           # the repo root, which has no package.json, so which frontend package pnpm picks is down
           # to the filesystem.
           tauri build --bundles app --config \
-            '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}'
+            '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}' \
+            --config src-tauri/tauri.fork.conf.json
           [ -d "target/release/bundle/macos/limusic.app" ] \
             || { echo "::error::no .app at target/release/bundle/macos/limusic.app"; find target/release/bundle -maxdepth 2; exit 1; }
 
