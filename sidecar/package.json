@@ -1,0 +1,20 @@
+{
+  "name": "limusic-ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Limusic AI sidecar: stdio JSON-lines bridge from the Rust app to @earendil-works/pi-ai",
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "dev": "bun src/main.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.6.1"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
+  }
+}
