@@ -1913,7 +1913,8 @@ pub async fn add_to_playlist(
     // exactly what the index should say. A stale index is how it got asked in the first place.
     state.db.add_playlist_track(&playlist_id, &video_id);
     if added {
-        crate::downloads::on_playlist_added(&state.app, &playlist_id, &video_id, None); // Fork
+        crate::downloads::on_playlist_added(&state.app, &playlist_id, &video_id, None);
+        // Fork
     }
     Ok(added)
 }
@@ -2379,10 +2380,16 @@ pub async fn add_to_local_playlist(
             Ok((song.video_id, json))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let res = state.db.add_local_playlist_tracks(key, &rows, crate::db::now_secs()).map_err(db_err)?;
+    let res =
+        state.db.add_local_playlist_tracks(key, &rows, crate::db::now_secs()).map_err(db_err)?;
     for (song, &added) in hooks.into_iter().zip(res.iter()) {
         if added {
-            crate::downloads::on_playlist_added(&state.app, &playlist_id, &song.video_id.clone(), Some(song)); // Fork
+            crate::downloads::on_playlist_added(
+                &state.app,
+                &playlist_id,
+                &song.video_id.clone(),
+                Some(song),
+            ); // Fork
         }
     }
     Ok(res)

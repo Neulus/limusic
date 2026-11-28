@@ -50,34 +50,20 @@ pub fn render_path(
 ) -> PathBuf {
     let primary = crate::local::primary_artist(&ctx.artists);
     let artist_val = if primary.trim().is_empty() { "Unknown Artist" } else { primary.trim() };
-    let artists_val =
-        if ctx.artists.trim().is_empty() { artist_val } else { ctx.artists.trim() };
-    let album_artist_val = ctx
-        .album_artist
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(artist_val);
-    let album_val = ctx
-        .album
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Singles");
-    let title_val = if ctx.title.trim().is_empty() {
-        ctx.video_id.as_str()
-    } else {
-        ctx.title.trim()
-    };
-    let track_num_val = ctx.track_number.filter(|&n| n > 0).map(|n| format!("{n:02}")).unwrap_or_default();
-    let disc_num_val = ctx.disc_number.filter(|&n| n > 0).map(|n| n.to_string()).unwrap_or_default();
+    let artists_val = if ctx.artists.trim().is_empty() { artist_val } else { ctx.artists.trim() };
+    let album_artist_val =
+        ctx.album_artist.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(artist_val);
+    let album_val =
+        ctx.album.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Singles");
+    let title_val =
+        if ctx.title.trim().is_empty() { ctx.video_id.as_str() } else { ctx.title.trim() };
+    let track_num_val =
+        ctx.track_number.filter(|&n| n > 0).map(|n| format!("{n:02}")).unwrap_or_default();
+    let disc_num_val =
+        ctx.disc_number.filter(|&n| n > 0).map(|n| n.to_string()).unwrap_or_default();
     let year_val = ctx.year.as_deref().map(str::trim).unwrap_or_default();
-    let playlist_val = ctx
-        .playlist
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Downloads");
+    let playlist_val =
+        ctx.playlist.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Downloads");
     let ext_clean = extension.trim().trim_start_matches('.');
 
     // Normalize separators to `/` and split into components.
@@ -174,10 +160,7 @@ fn sanitize_value(raw: &str) -> String {
 /// Clean up empty-token artifacts (like leading `" - "` when `{track_num}` is empty, or empty `()`
 /// when `{year}` is missing) and enforce filesystem-safe rules.
 fn tidy_component(raw: &str) -> String {
-    let mut s = raw
-        .replace("()", "")
-        .replace("[]", "")
-        .replace("  ", " ");
+    let mut s = raw.replace("()", "").replace("[]", "").replace("  ", " ");
     while s.contains("  ") {
         s = s.replace("  ", " ");
     }

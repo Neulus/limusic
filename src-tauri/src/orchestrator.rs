@@ -1132,7 +1132,9 @@ impl Orchestrator {
                 })
             }
             Ok(_) => Err(nothing_played(video_id, logged_in, login_wanted, true)),
-            Err(e) => Err(nothing_played(video_id, logged_in, login_wanted, reached || e.answered())),
+            Err(e) => {
+                Err(nothing_played(video_id, logged_in, login_wanted, reached || e.answered()))
+            }
         }
     }
 }

@@ -300,7 +300,11 @@ mod tests {
             auto_downloaded: false,
             created_at: 100,
             completed_at: (status == "completed").then_some(200),
-            song: SongItem { video_id: id.into(), title: format!("Track {id}"), ..Default::default() },
+            song: SongItem {
+                video_id: id.into(),
+                title: format!("Track {id}"),
+                ..Default::default()
+            },
         }
     }
 

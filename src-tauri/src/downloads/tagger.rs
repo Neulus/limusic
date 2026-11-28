@@ -48,11 +48,7 @@ pub struct CoverBytes {
 /// Rewrite a YouTube / Googleusercontent thumbnail URL to request high-resolution square artwork.
 pub fn high_res_cover_url(url: &str, size: u32) -> String {
     if url.contains("googleusercontent.com") || url.contains("ggpht.com") {
-        let suffix = if size == 0 {
-            "=s0".to_owned()
-        } else {
-            format!("=w{size}-h{size}-l90-rj")
-        };
+        let suffix = if size == 0 { "=s0".to_owned() } else { format!("=w{size}-h{size}-l90-rj") };
         if let Some(eq) = url.rfind('=') {
             return format!("{}{}", &url[..eq], suffix);
         }
@@ -129,12 +125,7 @@ pub fn format_lyrics(lyrics: &Lyrics) -> (Option<String>, String) {
     } else {
         None
     };
-    let plain = lyrics
-        .lines
-        .iter()
-        .map(|l| l.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let plain = lyrics.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
     (lrc, plain)
 }
 
@@ -152,11 +143,7 @@ pub fn write_tags(
     if !cfg.embed_metadata {
         return Ok(false);
     }
-    let ext = audio_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let ext = audio_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext == "webm" {
         // lofty 0.22 does not write Matroska/WebM tags; skip cleanly.
         return Ok(false);
@@ -247,12 +234,8 @@ pub fn write_tags(
     if cfg.embed_cover_art {
         if let Some(c) = cover {
             let mime = if c.is_png { MimeType::Png } else { MimeType::Jpeg };
-            let pic = Picture::new_unchecked(
-                PictureType::CoverFront,
-                Some(mime),
-                None,
-                c.data.clone(),
-            );
+            let pic =
+                Picture::new_unchecked(PictureType::CoverFront, Some(mime), None, c.data.clone());
             tag.push_picture(pic);
         }
     }

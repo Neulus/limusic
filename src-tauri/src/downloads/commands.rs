@@ -10,7 +10,9 @@ use crate::state::AppState;
 
 use super::config::{default_download_dir, DownloadConfig, WatchedPlaylist};
 use super::ffmpeg::{self, FfmpegInfo};
-use super::manager::{open_folder_in_os, reveal_file_in_os, DownloadManager, DownloadRequest, DownloadsSnapshot};
+use super::manager::{
+    open_folder_in_os, reveal_file_in_os, DownloadManager, DownloadRequest, DownloadsSnapshot,
+};
 use super::template::{self, TemplateContext};
 
 type St<'a> = tauri::State<'a, Arc<AppState>>;
@@ -25,10 +27,7 @@ pub struct DownloadConfigResponse {
 }
 
 #[tauri::command]
-pub fn downloads_get_config(
-    app: tauri::AppHandle,
-    state: St<'_>,
-) -> DownloadConfigResponse {
+pub fn downloads_get_config(app: tauri::AppHandle, state: St<'_>) -> DownloadConfigResponse {
     let config = DownloadConfig::load(&state.db);
     let default_dir = default_download_dir(&app).to_string_lossy().into_owned();
     let resolved_dir = config.resolved_dir(&app).to_string_lossy().into_owned();
@@ -51,10 +50,7 @@ pub async fn downloads_set_config(
 }
 
 #[tauri::command]
-pub fn downloads_preview_path(
-    app: tauri::AppHandle,
-    config: DownloadConfig,
-) -> String {
+pub fn downloads_preview_path(app: tauri::AppHandle, config: DownloadConfig) -> String {
     let dir = config.resolved_dir(&app);
     let ext = config.format.extension_for_mime("audio/mp4");
     let rendered =

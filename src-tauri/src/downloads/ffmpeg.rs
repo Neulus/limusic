@@ -69,22 +69,14 @@ pub async fn probe(custom: &str) -> FfmpegInfo {
     }
     match cmd.output().await {
         Ok(out) if out.status.success() => {
-            let first = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_owned();
+            let first =
+                String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim().to_owned();
             let version = first
                 .strip_prefix("ffmpeg version ")
                 .and_then(|s| s.split_whitespace().next())
                 .map(str::to_owned)
                 .or_else(|| (!first.is_empty()).then_some(first));
-            FfmpegInfo {
-                available: true,
-                path: Some(bin.to_string_lossy().into_owned()),
-                version,
-            }
+            FfmpegInfo { available: true, path: Some(bin.to_string_lossy().into_owned()), version }
         }
         _ => FfmpegInfo { available: false, path: None, version: None },
     }
@@ -100,13 +92,7 @@ pub async fn convert(
     mp3_bitrate_kbps: u32,
 ) -> Result<(), String> {
     let mut cmd = tokio::process::Command::new(bin);
-    cmd.arg("-y")
-        .arg("-hide_banner")
-        .arg("-loglevel")
-        .arg("error")
-        .arg("-i")
-        .arg(input)
-        .arg("-vn");
+    cmd.arg("-y").arg("-hide_banner").arg("-loglevel").arg("error").arg("-i").arg(input).arg("-vn");
 
     match format {
         AudioFormat::Opus => {

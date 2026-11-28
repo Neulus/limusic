@@ -499,12 +499,7 @@ impl DownloadManager {
                 if !cfg.auto_download.on_play {
                     return;
                 }
-                if me
-                    .state
-                    .current_item()
-                    .await
-                    .is_none_or(|cur| cur.video_id != item.video_id)
-                {
+                if me.state.current_item().await.is_none_or(|cur| cur.video_id != item.video_id) {
                     return;
                 }
             }
@@ -641,7 +636,8 @@ impl DownloadManager {
 
         // Stamp `last_synced_at` if this playlist is watched.
         let mut cfg = DownloadConfig::load(&self.state.db);
-        if let Some(w) = cfg.auto_download.watched_playlists.iter_mut().find(|p| p.id == playlist_id)
+        if let Some(w) =
+            cfg.auto_download.watched_playlists.iter_mut().find(|p| p.id == playlist_id)
         {
             if let Some(t) = title {
                 if !t.is_empty() {
@@ -700,12 +696,8 @@ impl DownloadManager {
         } else {
             format!("VL{playlist_id}")
         };
-        let page = self
-            .state
-            .it
-            .playlist(client, &browse_id, None)
-            .await
-            .map_err(|e| e.to_string())?;
+        let page =
+            self.state.it.playlist(client, &browse_id, None).await.map_err(|e| e.to_string())?;
         let title = page.title.or(title_hint);
         let mut songs = page.items;
         let mut cont = page.continuation;
@@ -980,7 +972,11 @@ impl DownloadManager {
                 } else if ffmpeg_bin.is_some() {
                     ("m4a", true, AudioFormat::M4a)
                 } else {
-                    (cfg.format.extension_for_mime(&stream.mime_type), false, AudioFormat::BestOriginal)
+                    (
+                        cfg.format.extension_for_mime(&stream.mime_type),
+                        false,
+                        AudioFormat::BestOriginal,
+                    )
                 }
             }
             AudioFormat::BestOriginal => {
@@ -988,7 +984,11 @@ impl DownloadManager {
                     // Losslessly remux WebM Opus -> Ogg Opus so lofty can embed tags & artwork!
                     ("opus", true, AudioFormat::Opus)
                 } else {
-                    (AudioFormat::BestOriginal.extension_for_mime(&stream.mime_type), false, AudioFormat::BestOriginal)
+                    (
+                        AudioFormat::BestOriginal.extension_for_mime(&stream.mime_type),
+                        false,
+                        AudioFormat::BestOriginal,
+                    )
                 }
             }
             AudioFormat::Opus => ("opus", true, AudioFormat::Opus),
@@ -1009,7 +1009,8 @@ impl DownloadManager {
             year: year.clone(),
             playlist: req.playlist_title.clone(),
         };
-        let rendered = template::render_path(&base_dir, cfg.effective_template(), &tpl_ctx, final_ext);
+        let rendered =
+            template::render_path(&base_dir, cfg.effective_template(), &tpl_ctx, final_ext);
         let final_path = match template::resolve_conflict(rendered.clone(), cfg.conflict_policy) {
             Some(p) => p,
             None => {
@@ -1050,9 +1051,9 @@ impl DownloadManager {
         };
 
         if let Some(parent) = final_path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| JobError::Failed(format!("cannot create directory {}: {e}", parent.display())))?;
+            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                JobError::Failed(format!("cannot create directory {}: {e}", parent.display()))
+            })?;
         }
 
         // Write into a temporary `.part` file first so interrupted downloads never corrupt files.
@@ -1131,7 +1132,9 @@ impl DownloadManager {
             disc_number: req.disc_number,
             year: year.clone(),
             genre: None,
-            duration_secs: stream.duration_secs.or_else(|| parse_duration_secs(req.song.duration.as_deref())),
+            duration_secs: stream
+                .duration_secs
+                .or_else(|| parse_duration_secs(req.song.duration.as_deref())),
             thumbnail_url: thumbnail.clone(),
             playlist_id: req.playlist_id.clone(),
             playlist_title: req.playlist_title.clone(),
@@ -1181,8 +1184,12 @@ impl DownloadManager {
         .await;
         match tag_res {
             Ok(Ok(_)) => {}
-            Ok(Err(e)) => tracing::warn!(video_id = %vid, error = %e, "downloads: tagging failed (audio kept)"),
-            Err(e) => tracing::warn!(video_id = %vid, error = %e, "downloads: tagging task panicked"),
+            Ok(Err(e)) => {
+                tracing::warn!(video_id = %vid, error = %e, "downloads: tagging failed (audio kept)")
+            }
+            Err(e) => {
+                tracing::warn!(video_id = %vid, error = %e, "downloads: tagging task panicked")
+            }
         }
 
         tagger::write_sidecars(&final_path, &meta, &cfg.metadata, cover.as_ref(), lyrics.as_ref())
@@ -1293,25 +1300,19 @@ impl DownloadManager {
                 while pos < total_len {
                     check_cancel(cancel)?;
                     let end = (pos + CHUNK_BYTES - 1).min(total_len - 1);
-                    let chunk_bytes = fetch_range_with_retry(
-                        client,
-                        url,
-                        headers,
-                        pos,
-                        end,
-                        cancel,
-                        |n| {
+                    let chunk_bytes =
+                        fetch_range_with_retry(client, url, headers, pos, end, cancel, |n| {
                             downloaded += n as u64;
-                        },
-                    )
-                    .await?;
+                        })
+                        .await?;
                     file.write_all(&chunk_bytes)
                         .await
                         .map_err(|e| JobError::Failed(format!("write file: {e}")))?;
                     pos = end + 1;
                     let elapsed = started.elapsed().as_secs_f64().max(0.05);
                     let speed = (downloaded as f64 / elapsed) as u64;
-                    let should_emit = last_emit.elapsed() >= Duration::from_millis(200) || pos >= total_len;
+                    let should_emit =
+                        last_emit.elapsed() >= Duration::from_millis(200) || pos >= total_len;
                     if should_emit {
                         last_emit = Instant::now();
                     }
@@ -1325,9 +1326,7 @@ impl DownloadManager {
                     )
                     .await;
                 }
-                file.flush()
-                    .await
-                    .map_err(|e| JobError::Failed(format!("flush file: {e}")))?;
+                file.flush().await.map_err(|e| JobError::Failed(format!("flush file: {e}")))?;
                 return Ok(());
             }
         }
@@ -1387,10 +1386,8 @@ async fn probe_total_len(
     url: &str,
     headers: &HashMap<String, String>,
 ) -> Option<u64> {
-    let mut req = client
-        .get(url)
-        .header("Range", "bytes=0-0")
-        .header("Accept-Encoding", "identity");
+    let mut req =
+        client.get(url).header("Range", "bytes=0-0").header("Accept-Encoding", "identity");
     for (k, v) in headers {
         req = req.header(k.as_str(), v.as_str());
     }
