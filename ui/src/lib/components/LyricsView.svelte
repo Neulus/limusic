@@ -75,6 +75,7 @@
 	import * as Popover from '$lib/components/ui/popover';
 	import LyricsSourcePicker from './LyricsSourcePicker.svelte';
 	import KaraokeButton from './KaraokeButton.svelte';
+	import LyricsFileButton from './LyricsFileButton.svelte';
 	import { AiLyricsButton } from '$lib/fork';
 	import { link } from '$lib/link.svelte';
 	import { voices } from '$lib/lyricvoices';
@@ -759,6 +760,8 @@
 				</Popover.Content>
 			</Popover.Root>
 		{/if}
+		<!-- Only on the user's own Limusic lyric, so most songs never show it. -->
+		<LyricsFileButton {lyrics} {track} />
 	</div>
 {/if}
 
