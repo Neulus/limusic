@@ -4455,7 +4455,7 @@ impl AppState {
         }
         let Some(client) = self.clients.get(innertube::METADATA_CLIENT) else { return };
         let whole = self.shuffle_whole_queue();
-        let (epoch, seed, anchor) = {
+        let (epoch, seed, anchor, anchor_song, existing) = {
             let mut q = self.queue.lock().await;
             let epoch = q.epoch;
             let Some(anchor) = suggestion_anchor(&q, whole) else { return };
@@ -4464,8 +4464,15 @@ impl AppState {
                 return;
             }
             let Some(seed) = q.radio_seed.clone() else { return };
+            let anchor_song = q.items.iter().find(|i| i.video_id == anchor).cloned();
+            let existing: HashSet<String> = q
+                .items
+                .iter()
+                .chain(q.shuffle_orig.iter().flatten())
+                .map(|i| i.video_id.clone())
+                .collect();
             q.suggest_inflight = Some(epoch);
-            (epoch, seed, anchor)
+            (epoch, seed, anchor, anchor_song, existing)
         };
         let page = match self.it.next(client, Some(&anchor), Some(&seed)).await {
             Ok(page) => Some(page),
@@ -4476,7 +4483,26 @@ impl AppState {
             }
         };
         let failed = page.is_none();
-        let mut fresh = page.map(|p| p.items).unwrap_or_default();
+        // Fork: drop leaked podcast-episode rows in restricted regions and fall back to recs.
+        let mut fresh = crate::recs::filter_ytm_radio(
+            self,
+            page.map(|p| p.items).unwrap_or_default(),
+            Some(&anchor),
+        );
+        if !fresh.iter().any(|i| i.video_id != anchor) {
+            if let Some(song) = anchor_song.as_ref() {
+                fresh = crate::recs::autoplay_batch(
+                    self,
+                    song,
+                    &seed,
+                    &existing,
+                    std::slice::from_ref(&song.artists),
+                    20,
+                    false,
+                )
+                .await;
+            }
+        }
         // Before the cap `interleave_suggestions` applies: songs you haven't heard lately first.
         self.freshen_radio(&mut fresh);
         // Joined a room while we fetched: the queue is the host's now.
