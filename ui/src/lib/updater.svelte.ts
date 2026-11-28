@@ -2,17 +2,25 @@
 // startup check is silent unless an update exists, the Settings check always reports a result.
 // Only self-updates the AppImage build on Linux (Tauri limitation) — .deb, .rpm and distro packages
 // update through their package manager, so they get a download link instead. See `canInstall`.
-import { check, Update } from '@tauri-apps/plugin-updater';
+import { Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { toast } from './player.svelte';
 import { t } from './i18n.svelte';
 import { friendlyNetError } from './neterr';
-import { canSelfUpdate, checkBetaUpdate, getSettings, openExternal, releaseNotes } from './api';
+import {
+	canSelfUpdate,
+	checkBetaUpdate,
+	checkStableUpdate,
+	getSettings,
+	openExternal,
+	releaseNotes
+} from './api';
 import { isNewer, isPrerelease } from './version';
 import { getVersion } from '@tauri-apps/api/app';
 
-// Fork: CI sets VITE_LIMUSIC_REPO to the building repository, so a fork links its own releases.
-const RELEASES_URL = `https://github.com/${import.meta.env.VITE_LIMUSIC_REPO || 'SimoHypers/limusic'}/releases/latest`;
+// Fork: CI sets VITE_LIMUSIC_REPO to the building repository; default to this fork so local builds
+// link the same releases.
+const RELEASES_URL = `https://github.com/${import.meta.env.VITE_LIMUSIC_REPO || 'Neulus/limusic'}/releases/latest`;
 
 /** How often the quiet check repeats while the app stays open. */
 export const QUIET_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -61,7 +69,8 @@ async function look(): Promise<boolean> {
 			// instead of being offered a downgrade to the last release. A dev build after the version
 			// bump is the other build ahead of Latest; it gets the rollback banner, which only costs a
 			// banner in dev.
-			u = await check({ allowDowngrades: !isPrerelease(current) });
+			const meta = await checkStableUpdate(!isPrerelease(current));
+			u = meta && new Update(meta);
 		}
 	} catch (e) {
 		// The plugin resolves this platform's entry in latest.json BEFORE it compares versions, so a

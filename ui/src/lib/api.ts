@@ -605,6 +605,12 @@ export const releaseNotes = () => invoke<ReleaseNote[]>('release_notes');
 /** False on Linux builds that aren't the AppImage (.rpm, the AUR package): they update through the
  *  package manager, so the UI offers a download link instead of an install button. */
 export const canSelfUpdate = () => invoke<boolean>('can_self_update');
+/** Fork: stable-channel `check()` through Rust so it gets cache-busting and consistent repo/key. */
+export const checkStableUpdate = (allowDowngrades: boolean) =>
+	invoke<ConstructorParameters<typeof import('@tauri-apps/plugin-updater').Update>[0] | null>(
+		'check_stable_update',
+		{ allowDowngrades }
+	);
 /** The updater plugin's `check()` against the beta channel's manifest, as the metadata the
  *  plugin's `Update` class is built from. `null` when this build is what the channel offers. */
 export const checkBetaUpdate = () =>

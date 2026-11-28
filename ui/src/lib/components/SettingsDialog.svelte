@@ -219,7 +219,8 @@
 				version,
 				system
 			});
-			await api.openExternal(`https://github.com/SimoHypers/limusic/issues/new?${q}`);
+			const repo = import.meta.env.VITE_LIMUSIC_REPO || 'Neulus/limusic';
+			await api.openExternal(`https://github.com/${repo}/issues/new?${q}`);
 		} catch (e) {
 			diagError = String(e);
 		}

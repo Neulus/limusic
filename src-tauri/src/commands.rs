@@ -3014,13 +3014,17 @@ pub struct ReleaseNote {
 }
 
 /// What's new, read straight from the GitHub releases API so the release description is the only
-/// place the changelog is written. Cached for the process: the list only changes when a release
-/// is cut, and unauthenticated GitHub allows 60 requests an hour.
+/// place the changelog is written. Cached for 5 minutes so long-running tray instances still pick
+/// up newly cut releases while staying well under GitHub's 60 req/h unauthenticated rate limit.
 #[tauri::command]
 pub async fn release_notes() -> Result<Vec<ReleaseNote>, String> {
-    static CACHE: std::sync::OnceLock<Vec<ReleaseNote>> = std::sync::OnceLock::new();
-    if let Some(cached) = CACHE.get() {
-        return Ok(cached.clone());
+    const TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<ReleaseNote>)>> =
+        std::sync::Mutex::new(None);
+    if let Some((at, cached)) = CACHE.lock().unwrap().as_ref() {
+        if at.elapsed() < TTL {
+            return Ok(cached.clone());
+        }
     }
     #[derive(serde::Deserialize)]
     struct GhRelease {
@@ -3031,7 +3035,7 @@ pub async fn release_notes() -> Result<Vec<ReleaseNote>, String> {
         prerelease: bool,
     }
     let releases: Vec<GhRelease> = crate::http::client()
-        // Fork: build.rs sets LIMUSIC_REPO (upstream's by default, the building repo in CI).
+        // Fork: build.rs sets LIMUSIC_REPO (this fork by default, or the building repo in CI).
         .get(concat!(
             "https://api.github.com/repos/",
             env!("LIMUSIC_REPO"),
@@ -3060,7 +3064,8 @@ pub async fn release_notes() -> Result<Vec<ReleaseNote>, String> {
             body: r.body.unwrap_or_default(),
         })
         .collect();
-    Ok(CACHE.get_or_init(|| notes).clone())
+    *CACHE.lock().unwrap() = Some((std::time::Instant::now(), notes.clone()));
+    Ok(notes)
 }
 
 /// Whether this build can install an update itself, or only point the user at the download.
@@ -3089,11 +3094,19 @@ pub fn can_self_update(app: tauri::AppHandle) -> bool {
     }
 }
 
+/// Fork: stable and beta manifests both live on `LIMUSIC_REPO`, and both use a cache-busting
+/// query + `Cache-Control: no-cache` so GitHub's edge CDN cannot serve a stale `latest.json`
+/// for up to an hour after a new release is promoted.
+const STABLE_MANIFEST: &str =
+    concat!("https://github.com/", env!("LIMUSIC_REPO"), "/releases/latest/download/latest.json");
+
 /// The beta channel's manifest. `beta` is a permanent prerelease holding nothing but this file, and
 /// the release workflows move it to the newest release candidate, or to the newest release once that
 /// is ahead, so the URL never changes.
 const BETA_MANIFEST: &str =
     concat!("https://github.com/", env!("LIMUSIC_REPO"), "/releases/download/beta/latest.json");
+
+const FORK_PUBKEY: &str = env!("LIMUSIC_FORK_PUBKEY");
 
 /// What the updater plugin's own `check` command returns, so the UI can wrap it in the plugin's
 /// `Update` class and install it the usual way.
@@ -3108,6 +3121,68 @@ pub struct BetaUpdate {
     raw_json: serde_json::Value,
 }
 
+async fn check_manifest_update(
+    webview: tauri::Webview,
+    channel: &'static str,
+    manifest_url: &str,
+    allow_downgrades: bool,
+) -> Result<Option<BetaUpdate>, String> {
+    use tauri::Manager;
+    use tauri_plugin_updater::UpdaterExt;
+    // GitHub's edge caches the download redirect for up to an hour (it carries a one-hour signed
+    // link), so for that long after a release moves Latest/beta the bare URL can still name the
+    // old manifest and installs are told they are up to date. A query GitHub ignores makes each
+    // check its own cache entry.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let url = tauri::Url::parse(&format!("{manifest_url}?t={now}")).map_err(|e| e.to_string())?;
+    let mut builder = webview
+        .updater_builder()
+        .endpoints(vec![url])
+        .map_err(|e| e.to_string())?
+        .header("Cache-Control", "no-cache")
+        .map_err(|e| e.to_string())?;
+    if !FORK_PUBKEY.is_empty() {
+        builder = builder.pubkey(FORK_PUBKEY);
+    }
+    if allow_downgrades {
+        builder = builder.version_comparator(|current, remote| remote.version != current);
+    }
+    let update = builder.build().map_err(|e| e.to_string())?.check().await.map_err(|e| {
+        tracing::warn!(channel, error = %e, "updater check failed");
+        e.to_string()
+    })?;
+    if let Some(ref u) = update {
+        tracing::info!(
+            channel,
+            current = %u.current_version,
+            available = %u.version,
+            "update available"
+        );
+    } else {
+        tracing::debug!(channel, "no update available");
+    }
+    Ok(update.map(|u| BetaUpdate {
+        current_version: u.current_version.clone(),
+        version: u.version.clone(),
+        body: u.body.clone(),
+        raw_json: u.raw_json.clone(),
+        rid: webview.resources_table().add(u),
+    }))
+}
+
+/// Fork: stable-channel `check()` routed through Rust so it gets cache-busting (`?t=…`),
+/// `LIMUSIC_REPO` / fork pubkey consistency even in local builds, and `limusic.log` diagnostics.
+#[tauri::command]
+pub async fn check_stable_update(
+    webview: tauri::Webview,
+    allow_downgrades: bool,
+) -> Result<Option<BetaUpdate>, String> {
+    check_manifest_update(webview, "stable", STABLE_MANIFEST, allow_downgrades).await
+}
+
 /// The updater plugin's `check()`, pointed at the beta manifest. The plugin takes its endpoint from
 /// tauri.conf.json and its JS `check` has no way to pass another, so this mirrors its `check`
 /// command (tauri-plugin-updater 2.10.1, `commands.rs`) with the endpoint swapped. The `Update` goes
@@ -3117,34 +3192,7 @@ pub struct BetaUpdate {
 /// by itself, so a lower version there is a beta rollback somebody made on purpose.
 #[tauri::command]
 pub async fn check_beta_update(webview: tauri::Webview) -> Result<Option<BetaUpdate>, String> {
-    use tauri::Manager;
-    use tauri_plugin_updater::UpdaterExt;
-    // GitHub's edge caches the download redirect for up to an hour (it carries a one-hour signed
-    // link), so for that long after the pointer moves the bare URL can still name the old manifest
-    // and a beta install is told it is up to date. A query GitHub ignores makes each check its own
-    // cache entry: 1.4.0-rc.5's swap served rc.4 for ~35 minutes without it.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let url = tauri::Url::parse(&format!("{BETA_MANIFEST}?t={now}")).map_err(|e| e.to_string())?;
-    let update = webview
-        .updater_builder()
-        .endpoints(vec![url])
-        .map_err(|e| e.to_string())?
-        .version_comparator(|current, remote| remote.version != current)
-        .build()
-        .map_err(|e| e.to_string())?
-        .check()
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(update.map(|u| BetaUpdate {
-        current_version: u.current_version.clone(),
-        version: u.version.clone(),
-        body: u.body.clone(),
-        raw_json: u.raw_json.clone(),
-        rid: webview.resources_table().add(u),
-    }))
+    check_manifest_update(webview, "beta", BETA_MANIFEST, true).await
 }
 
 /// Open a link from the UI in the real browser. An `<a href>` inside the webview would navigate
