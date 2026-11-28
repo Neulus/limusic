@@ -18,7 +18,9 @@ pub mod commands;
 
 mod cache;
 mod home;
+mod profile;
 mod radio;
+mod ranker;
 mod resolve;
 mod search;
 mod sources;
@@ -35,7 +37,7 @@ use crate::db::Db;
 use crate::state::AppState;
 
 pub use home::home;
-pub use radio::{artist_seed, autoplay_batch, hydrate_radio, start_radio};
+pub use radio::{artist_seed, autoplay_batch, filter_ytm_radio, hydrate_radio, start_radio};
 pub use search::{search, search_all, search_videos};
 
 /// Settings row holding [`RecsConfig`] as JSON.

@@ -4265,7 +4265,7 @@ impl AppState {
         // between them is what makes it safe, and `absorb_radio` dedupes against the queue as it
         // is after the fetch, so whatever grew it meanwhile can't come back as a duplicate.
         let fresh = match self.it.next(client, Some(&last_video), Some(&seed)).await {
-            Ok(next) => next.items,
+            Ok(next) => crate::recs::filter_ytm_radio(self, next.items, Some(&last_video)), // Fork
             Err(e) => {
                 tracing::warn!(error = %e, "autoplay radio fetch failed");
                 Vec::new()
@@ -4290,6 +4290,7 @@ impl AppState {
         if !crate::blocked::list(&self.db).is_empty() {
             let song_seed = format!("RDAMVM{last_video}");
             if let Ok((fresh, esc_seed)) = self.fetch_radio(Some(&last_video), &song_seed).await {
+                let fresh = crate::recs::filter_ytm_radio(self, fresh, Some(&last_video)); // Fork
                 let added = self.absorb_radio(fresh, gen, &esc_seed, AUTOPLAY_BATCH).await;
                 if added > 0 {
                     return added;

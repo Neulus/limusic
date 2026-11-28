@@ -28,17 +28,26 @@ fn tokens(s: &str) -> Vec<String> {
     norm(s).split(' ').filter(|t| !t.is_empty()).map(str::to_owned).collect()
 }
 
-/// The first credited artist of an artist line ("IVE, Jay Park" / "Tame Impala & JENNIE").
-pub fn primary_artist(artists: &str) -> String {
+/// First credited artist keeping its display spelling ("IVE, Jay Park" → "IVE",
+/// "Orangestar (feat. 夏背 & ルワン)" → "Orangestar").
+pub fn primary_artist_display(artists: &str) -> String {
     let lower = artists.to_lowercase();
     let mut end = artists.len();
-    for sep in [", ", " & ", " x ", " feat", " ft.", " with ", " and ", "、"] {
+    for sep in [
+        ", ", " & ", " x ", " (feat", " (ft.", " [feat", " (with ", " feat", " ft.", " with ",
+        " and ", "、",
+    ] {
         if let Some(i) = lower.find(sep) {
             end = end.min(i);
         }
     }
-    // Lowercasing can change byte lengths outside ASCII; fall back to the whole line then.
-    norm(artists.get(..end).unwrap_or(artists))
+    artists.get(..end).unwrap_or(artists).trim().to_owned()
+}
+
+/// The first credited artist of an artist line, normalized ("IVE, Jay Park" → "ive",
+/// "Orangestar (feat. 夏背 & ルワン)" → "orangestar").
+pub fn primary_artist(artists: &str) -> String {
+    norm(&primary_artist_display(artists))
 }
 
 /// The same song across uploads: normalized title (bracketed dressing dropped) + first artist.
@@ -76,6 +85,7 @@ const VERSION_WORDS: &[&str] = &[
     "instrumental",
     "karaoke",
     "cover",
+    "covered by",
     "inst",
     "mr",
     "sped",
@@ -87,16 +97,57 @@ const VERSION_WORDS: &[&str] = &[
     "emulation",
     "8 bit",
     "8bit",
+    "no guide melody",
     "version",
     "ver",
     "edit",
     "mix",
 ];
 
-/// The version words in `s` (normalized, whole words; "8 bit" as a phrase).
+/// Unambiguous CJK cover / karaoke / anime-clip phrases that appear without word spaces.
+const CJK_VERSION_PHRASES: &[&str] = &[
+    "歌ってみた",
+    "弾いてみた",
+    "カラオケ",
+    "原曲歌手",
+    "ガイドメロディ",
+    "노래방",
+    "노래커버",
+    "ノンクレジット",
+];
+
+/// The version words in `s` (normalized, whole words; "8 bit" as a phrase; CJK phrases anywhere).
 pub fn version_words(s: &str) -> HashSet<&'static str> {
-    let n = format!(" {} ", norm(s));
-    VERSION_WORDS.iter().copied().filter(|w| n.contains(&format!(" {w} "))).collect()
+    let cleaned = norm(s);
+    let padded = format!(" {cleaned} ");
+    VERSION_WORDS
+        .iter()
+        .copied()
+        .filter(|w| padded.contains(&format!(" {w} ")))
+        .chain(CJK_VERSION_PHRASES.iter().copied().filter(|w| cleaned.contains(w)))
+        .collect()
+}
+
+/// Unmistakable karaoke, fan-cover, or anime TV-clip uploads that should never be recommended
+/// by music radio, even when YouTube classifies them under a music video type.
+pub fn is_karaoke_or_cover_spam(title: &str) -> bool {
+    let cleaned = norm(title);
+    let padded = format!(" {cleaned} ");
+    const SPAM_WORDS: &[&str] = &["karaoke", "covered by", "no guide melody"];
+    const SPAM_CJK: &[&str] = &[
+        "歌ってみた",
+        "弾いてみた",
+        "カラオケ",
+        "原曲歌手",
+        "ガイドメロディ",
+        "노래방",
+        "노래커버",
+        "ノンクレジット",
+        "ed映像",
+        "op映像",
+    ];
+    SPAM_WORDS.iter().any(|w| padded.contains(&format!(" {w} ")))
+        || SPAM_CJK.iter().any(|w| cleaned.contains(w))
 }
 
 /// Share of the query's tokens found in `hay` (title + artists), 0 to 1. A token counts when it
@@ -182,6 +233,9 @@ mod tests {
         assert_eq!(primary_artist("IVE, Jay Park"), "ive");
         assert_eq!(primary_artist("aespa"), "aespa");
         assert_eq!(primary_artist("SMTOWN and aespa"), "smtown");
+        assert_eq!(primary_artist("Orangestar (feat. 夏背 & ルワン)"), "orangestar");
+        assert_eq!(primary_artist_display("Orangestar (feat. 夏背 & ルワン)"), "Orangestar");
+        assert_eq!(primary_artist("Eve (ft. suis)"), "eve");
     }
 
     #[test]
@@ -200,6 +254,44 @@ mod tests {
         assert!((relevance("아이유 밤편지", "밤편지", "IU") - 0.5).abs() < 1e-9);
         assert_eq!(relevance("아이유 밤편지", "드라마", "아이유"), 0.0);
         assert_eq!(relevance("aespa supernova", "Supernova (8-Bit Aespa Emulation)", "8-Bit"), 0.0);
+        assert_eq!(
+            relevance(
+                "yoasobi idol",
+                "アイドル(カラオケ)[原曲歌手:YOASOBI] - IDOL KARAOKE",
+                "YOASOBI"
+            ),
+            0.0
+        );
+        assert_eq!(
+            relevance(
+                "orangestar petals",
+                "Petals-Orangestar / なのぴ花【歌ってみた】",
+                "なのぴ花"
+            ),
+            0.0
+        );
+        assert_eq!(
+            relevance(
+                "orangestar noctiluca",
+                "ノクティルーカ / Orangestar - Covered by しほ",
+                "Shiho"
+            ),
+            0.0
+        );
+    }
+
+    #[test]
+    fn karaoke_and_cover_spam_classifier_leaves_real_songs_alone() {
+        assert!(is_karaoke_or_cover_spam("夜もすがら君想ふ 歌ってみた【花鋏キョウ】"));
+        assert!(is_karaoke_or_cover_spam("ノクティルーカ / Orangestar - Covered by しほ"));
+        assert!(is_karaoke_or_cover_spam("アイドル(カラオケ)[原曲歌手:YOASOBI]"));
+        assert!(is_karaoke_or_cover_spam(
+            "【ED映像】TVアニメ「春夏秋冬代行者 春の舞」ノンクレジットエンディング映像"
+        ));
+        assert!(!is_karaoke_or_cover_spam("Petals (feat. 夏背)"));
+        assert!(!is_karaoke_or_cover_spam("Aloud (Ash Ver.)"));
+        assert!(!is_karaoke_or_cover_spam("Cover Me"));
+        assert!(!is_karaoke_or_cover_spam("Covered in Rain"));
     }
 
     #[test]

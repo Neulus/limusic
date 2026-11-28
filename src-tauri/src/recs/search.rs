@@ -56,10 +56,18 @@ pub async fn search_all(
     let remix = state.clients.get(innertube::METADATA_CLIENT).ok_or("metadata client missing")?;
     let mut res =
         state.it.search_all(remix, query, record_history).await.map_err(|e| e.to_string())?;
-    if !res.songs.is_empty() || !fallback_enabled(&state.db) || query.trim().is_empty() {
+    let has_audio_songs = res.songs.iter().any(|s| !s.is_video);
+    if has_audio_songs || !fallback_enabled(&state.db) || query.trim().is_empty() {
         return Ok(res);
     }
-    let songs = fallback_songs(Ctx::of(state), query).await;
+    let ctx = Ctx::of(state);
+    // In Korea, unfiltered search often leaks a single cover tagged as a podcast episode into
+    // `res.songs` (which sets `is_video: true`). Only treat video-only `res.songs` as empty when
+    // YouTube Music is actually restricted on this network.
+    if !res.songs.is_empty() && !super::probe_restricted(ctx).await {
+        return Ok(res);
+    }
+    let songs = fallback_songs(ctx, query).await;
     if songs.is_empty() {
         return Ok(res);
     }

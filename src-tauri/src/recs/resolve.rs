@@ -45,10 +45,14 @@ fn search_query(c: &Candidate) -> String {
 pub async fn resolve_one(ctx: Ctx<'_>, cand: &Candidate) -> Option<SongItem> {
     let key = candidate_key(cand);
     if let Some(entry) = cache::matched(ctx.db, &key) {
-        return entry.map(|mut s| {
-            crate::state::prefer_version(&mut s, crate::state::wants_video(ctx.db));
-            s
-        });
+        match entry {
+            Some(mut s) if !s.is_episode => {
+                crate::state::prefer_version(&mut s, crate::state::wants_video(ctx.db));
+                return Some(s);
+            }
+            Some(_) => {} // stale podcast-episode match: re-resolve
+            None => return None,
+        }
     }
 
     // 1. Album page (`MPRE…`), which still returns clean ATV tracks in restricted regions.
@@ -77,6 +81,48 @@ pub async fn resolve_one(ctx: Ctx<'_>, cand: &Candidate) -> Option<SongItem> {
     None
 }
 
+/// Find the official studio audio (`MUSIC_VIDEO_TYPE_ATV`) video id for a track whose current
+/// seed is an MV/video upload, so YouTube's `WEB` mix clusters around studio songs instead of
+/// other music videos and fan uploads. Cached in `recs_lookup`.
+pub async fn find_atv_id(ctx: Ctx<'_>, title: &str, artist: &str) -> Option<String> {
+    let title = title.trim();
+    let artist = artist.trim();
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    let cand = Candidate {
+        title: title.to_owned(),
+        artist: artist.to_owned(),
+        album: Some(title.to_owned()),
+        duration_secs: None,
+        thumbnail: None,
+    };
+    let lookup_key = format!("atv:{}", candidate_key(&cand));
+    if let Some(cached) = cache::lookup(ctx.db, &lookup_key) {
+        return cached;
+    }
+
+    let found = if let Some(song) = resolve_via_album(ctx, &cand).await {
+        (!song.is_video && !song.is_episode).then_some(song.video_id)
+    } else {
+        None
+    };
+    let found = match found {
+        Some(id) => Some(id),
+        None => find_atv_via_provided_search(ctx, &cand).await.map(|s| s.video_id),
+    };
+    cache::store_lookup(ctx.db, &lookup_key, found.as_deref());
+    found
+}
+
+/// Resolve an OMV/video track's `(title, artist)` to its official studio audio (`ATV`)
+/// [`SongItem`], reusing the `atv:` and `recs_song` caches.
+pub async fn find_atv_song(ctx: Ctx<'_>, title: &str, artist: &str) -> Option<SongItem> {
+    let id = find_atv_id(ctx, title, artist).await?;
+    let song = youtube::hydrate_id(ctx, &id).await?;
+    (!song.is_video && !song.is_episode).then_some(song)
+}
+
 fn finish_resolved(ctx: Ctx<'_>, key: &str, cand: &Candidate, song: &mut SongItem) {
     if song.album.is_none() {
         song.album = cand.album.clone();
@@ -100,6 +146,7 @@ async fn resolve_via_album(ctx: Ctx<'_>, cand: &Candidate) -> Option<SongItem> {
     if norm_album.is_empty() || norm_artist.is_empty() {
         return None;
     }
+    let asked_v = text::version_words(&cand.title);
     let lookup_key = format!("album:{norm_album}\u{1f}{norm_artist}");
     let album_id = match cache::lookup(ctx.db, &lookup_key) {
         Some(cached) => cached?,
@@ -110,6 +157,9 @@ async fn resolve_via_album(ctx: Ctx<'_>, cand: &Candidate) -> Option<SongItem> {
                 .into_iter()
                 .filter(|c| c.kind == "album" && c.id.starts_with("MPRE"))
                 .find(|c| {
+                    if text::version_words(&c.title).iter().any(|w| !asked_v.contains(w)) {
+                        return false;
+                    }
                     let t = text::norm(&text::strip_brackets(&c.title));
                     t == norm_album || strsim::sorensen_dice(&t, &norm_album) >= 0.75
                 })
@@ -122,6 +172,9 @@ async fn resolve_via_album(ctx: Ctx<'_>, cand: &Candidate) -> Option<SongItem> {
     let page = youtube::limited(ctx.it.album(remix, &album_id)).await.ok()?;
     let mut best: Option<(f64, SongItem)> = None;
     for mut item in page.items {
+        if item.is_episode {
+            continue;
+        }
         if item.album.is_none() {
             item.album = page.title.clone().or_else(|| Some(album_title.to_owned()));
         }
@@ -154,9 +207,33 @@ async fn resolve_via_song_search(ctx: Ctx<'_>, cand: &Candidate) -> Option<SongI
         youtube::limited(ctx.it.search_songs(remix, &search_query(cand), false)).await.ok()?;
     let mut best: Option<(f64, SongItem)> = None;
     for (idx, item) in res.items.into_iter().take(8).enumerate() {
+        if item.is_episode {
+            continue;
+        }
         let s = score_song(cand, &item) + if idx == 0 { 0.02 } else { 0.0 };
         if s >= MIN_SONG_SCORE && !matches!(best, Some((b, _)) if b >= s) {
             best = Some((s, item));
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+async fn find_atv_via_provided_search(ctx: Ctx<'_>, cand: &Candidate) -> Option<SongItem> {
+    let web = ctx.web()?;
+    let q = format!("{} \"Provided to YouTube\"", search_query(cand));
+    let videos = youtube::limited(ctx.it.web_search_videos(web, &q)).await.ok()?;
+    let mut best: Option<(f64, SongItem)> = None;
+    for v in videos.iter().take(4) {
+        if v.duration_secs().is_none_or(|s| s == 0 || s > 15 * 60) {
+            continue;
+        }
+        let Some(song) = youtube::hydrate_id(ctx, &v.video_id).await else { continue };
+        if song.is_video || song.is_episode {
+            continue;
+        }
+        let s = score_song(cand, &song);
+        if s >= MIN_SONG_SCORE && !matches!(best, Some((b, _)) if b >= s) {
+            best = Some((s, song));
         }
     }
     best.map(|(_, s)| s)
@@ -178,10 +255,47 @@ async fn resolve_via_web_videos(ctx: Ctx<'_>, cand: &Candidate) -> (Option<SongI
         })
         .collect();
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (_, v) in ranked.into_iter().take(2) {
-        if let Some(song) = youtube::hydrate_video(ctx, v).await {
+
+    let mut best_atv: Option<(f64, SongItem)> = None;
+    let mut best_vid: Option<(f64, SongItem)> = None;
+    let mut topic_fallback: Option<&WebVideo> = None;
+
+    for (_, v) in ranked.iter().take(4) {
+        if v.topic && topic_fallback.is_none() {
+            topic_fallback = Some(v);
+        }
+        let Some(song) = youtube::hydrate_id(ctx, &v.video_id).await else { continue };
+        if song.is_episode {
+            continue;
+        }
+        let s = score_song(cand, &song);
+        if s < MIN_SONG_SCORE {
+            continue;
+        }
+        if !song.is_video {
+            if !matches!(best_atv, Some((b, _)) if b >= s) {
+                best_atv = Some((s, song));
+            }
+        } else if !matches!(best_vid, Some((b, _)) if b >= s) {
+            best_vid = Some((s, song));
+        }
+    }
+
+    if let Some((_, song)) = best_atv {
+        return (Some(song), true);
+    }
+    if !crate::state::wants_video(ctx.db) {
+        if let Some(atv) = find_atv_via_provided_search(ctx, cand).await {
+            return (Some(atv), true);
+        }
+    }
+    if let Some((_, song)) = best_vid {
+        if !youtube::hide_videos(ctx.db) {
             return (Some(song), true);
         }
+    }
+    if let Some(v) = topic_fallback {
+        return (Some(youtube::fallback_song(v)), true);
     }
     (None, true)
 }
@@ -216,6 +330,9 @@ pub async fn resolve_many(ctx: Ctx<'_>, candidates: &[Candidate], limit: usize) 
     let mut out = Vec::with_capacity(limit);
 
     for s in resolved.into_iter().flatten() {
+        if s.is_episode {
+            continue;
+        }
         if hide_videos && s.is_video {
             continue;
         }

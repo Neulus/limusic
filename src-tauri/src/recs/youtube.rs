@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use futures_util::StreamExt;
 use innertube::models::metadata::ArtistRun;
-use innertube::{BrowseItem, SongItem, WebVideo};
+use innertube::{BlockList, BrowseItem, SongItem, WebVideo};
 use tokio::sync::Semaphore;
 
 use super::{cache, text, Ctx};
@@ -138,6 +138,9 @@ pub async fn hydrate_many(
     for song in hydrated.into_iter().flatten() {
         let is_keep = Some(song.video_id.as_str()) == keep_id;
         if !is_keep {
+            if song.is_episode {
+                continue;
+            }
             if hide && song.is_video {
                 continue;
             }
@@ -161,6 +164,94 @@ pub async fn hydrate_many(
         }
     }
     out
+}
+
+/// Hydrated radio batch split into primary results and a clean video-only last-resort backup
+/// (only populated when `!wants_video && !hide_videos`, so callers can fall back to official
+/// music videos if every enabled source yields zero studio ATV tracks — e.g. YouTube-only tracks).
+pub struct RadioHydration {
+    pub songs: Vec<SongItem>,
+    pub video_backup: Vec<SongItem>,
+}
+
+/// Hydrate up to `limit` `WebVideo` rows from a YouTube `WEB` mix for music radio/autoplay.
+///
+/// Unlike [`hydrate_many`], this never falls back to raw `WebVideo` rows unrecognized by YouTube
+/// Music, always drops podcast-episode leaks and karaoke/cover spam, and keeps only official
+/// audio tracks (`!is_video`) in `songs` unless the user explicitly opted into video-first playback.
+pub async fn hydrate_radio_videos(
+    ctx: Ctx<'_>,
+    videos: &[WebVideo],
+    limit: usize,
+) -> RadioHydration {
+    let candidates: Vec<WebVideo> = videos
+        .iter()
+        .filter(|v| v.duration_secs().is_some_and(|s| s > 0 && s <= MAX_VIDEO_SONG_SECS))
+        .take(limit.saturating_add(8))
+        .cloned()
+        .collect();
+    let hydrated: Vec<Option<(String, SongItem)>> = futures_util::stream::iter(candidates)
+        .map(|v| async move {
+            let song = hydrate_id(ctx, &v.video_id).await?;
+            Some((v.title, song))
+        })
+        .buffered(CONCURRENCY)
+        .collect()
+        .await;
+
+    let hide = hide_videos(ctx.db);
+    let allow_videos = crate::state::wants_video(ctx.db) && !hide;
+    let blocked = crate::blocked::block_list(ctx.db);
+    filter_radio_songs(hydrated.into_iter().flatten(), allow_videos, hide, &blocked, limit)
+}
+
+pub(crate) fn filter_radio_songs(
+    pairs: impl IntoIterator<Item = (String, SongItem)>,
+    allow_videos: bool,
+    hide_videos: bool,
+    blocked: &BlockList,
+    limit: usize,
+) -> RadioHydration {
+    let mut seen_ids = HashSet::new();
+    let mut seen_keys = HashSet::new();
+    let mut seen_backup_ids = HashSet::new();
+    let mut seen_backup_keys = HashSet::new();
+    let mut songs = Vec::with_capacity(limit);
+    let mut video_backup = Vec::new();
+
+    for (raw_title, song) in pairs {
+        if song.is_episode {
+            continue;
+        }
+        if text::is_karaoke_or_cover_spam(&song.title) || text::is_karaoke_or_cover_spam(&raw_title)
+        {
+            continue;
+        }
+        if blocked.blocks_song(&song) {
+            continue;
+        }
+        if !allow_videos && song.is_video {
+            if !hide_videos
+                && video_backup.len() < limit
+                && seen_backup_ids.insert(song.video_id.clone())
+                && seen_backup_keys.insert(text::song_key(&song.title, &song.artists))
+            {
+                video_backup.push(song);
+            }
+            continue;
+        }
+        if !seen_ids.insert(song.video_id.clone()) {
+            continue;
+        }
+        if !seen_keys.insert(text::song_key(&song.title, &song.artists)) {
+            continue;
+        }
+        songs.push(song);
+        if songs.len() >= limit {
+            break;
+        }
+    }
+    RadioHydration { songs, video_backup }
 }
 
 /// Project a `SongItem` onto the `BrowseItem` card shape used by `search_all` and `HomePage`.
@@ -235,5 +326,52 @@ mod tests {
         assert_eq!(c.artist_runs.len(), 1);
         assert_eq!(c.artist_runs[0].id.as_deref(), Some("UCiu"));
         assert!(c.explicit);
+    }
+
+    #[test]
+    fn filter_radio_songs_keeps_only_proper_songs_and_drops_episodes_videos_and_spam() {
+        let mk =
+            |id: &str, title: &str, artists: &str, is_video: bool, is_episode: bool| SongItem {
+                video_id: id.into(),
+                title: title.into(),
+                artists: artists.into(),
+                is_video,
+                is_episode,
+                ..Default::default()
+            };
+        let pairs = vec![
+            ("花筏".into(), mk("D2NCBYZ6Diw", "花筏 - Flower Raft", "Orangestar", false, false)),
+            (
+                "Rokudenashi - Spica【Official Music Video】".into(),
+                mk("Ol1o3dgPIbI", "スピカ - Spica", "Rokudenashi", true, false),
+            ),
+            (
+                "抜錨 / ナナホシ管弦楽団 -Cover- ウォルピスカーター".into(),
+                mk("k1d3E1zeVzI", "抜錨 -Cover-", "Wolpis Carter", true, true),
+            ),
+            (
+                "アイドル(カラオケ)[原曲歌手:YOASOBI]".into(),
+                mk("La8DAuCQFGc", "アイドル(カラオケ)[原曲歌手:YOASOBI]", "YOASOBI", false, false),
+            ),
+            (
+                "【ED映像】ノンクレジットエンディング映像".into(),
+                mk("lrHJGndISbA", "ED映像", "Aniplex", true, false),
+            ),
+            ("Henceforth".into(), mk("tFOzj_EdH2k", "Henceforth", "Orangestar", false, false)),
+        ];
+        let kept = filter_radio_songs(pairs.clone(), false, false, &BlockList::default(), 10);
+        let ids: Vec<&str> = kept.songs.iter().map(|s| s.video_id.as_str()).collect();
+        assert_eq!(ids, ["D2NCBYZ6Diw", "tFOzj_EdH2k"]);
+        let backup_ids: Vec<&str> = kept.video_backup.iter().map(|s| s.video_id.as_str()).collect();
+        assert_eq!(backup_ids, ["Ol1o3dgPIbI"]);
+
+        // When hide_videos is on, even video_backup stays empty.
+        let hidden = filter_radio_songs(pairs.clone(), false, true, &BlockList::default(), 10);
+        assert!(hidden.video_backup.is_empty());
+
+        // Even when user explicitly opts into video-first, episodes and spam stay out.
+        let kept_vid = filter_radio_songs(pairs, true, false, &BlockList::default(), 10);
+        let ids_vid: Vec<&str> = kept_vid.songs.iter().map(|s| s.video_id.as_str()).collect();
+        assert_eq!(ids_vid, ["D2NCBYZ6Diw", "Ol1o3dgPIbI", "tFOzj_EdH2k"]);
     }
 }
