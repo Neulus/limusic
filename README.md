@@ -19,6 +19,7 @@ vibe coded slop soft fork. other thingamajigs are all the same.
 
 - vibed connector to [pi-ai](https://github.com/earendil-works/pi/tree/main/packages/ai) for slop lyrics translation and caching things
 - somewhat tried to fix yt music recommendations and search in yt music free unavailable region (but audio can be played)
+- donwload moooousic to local
 
 ## maintainability 
 
