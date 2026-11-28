@@ -61,6 +61,7 @@
 	import { initZoom } from '$lib/zoom.svelte';
 	import { initShortcuts } from '$lib/shortcuts';
 	import { initErrorLog } from '$lib/errlog';
+	import { initDownloads } from '$lib/fork'; // Fork: song downloads listener
 	import {
 		updateState,
 		availableMessage,
@@ -213,6 +214,7 @@
 		const teardownLimusic = watchLimusic();
 		const teardownZoom = initZoom();
 		const teardownShortcuts = initShortcuts();
+		const teardownDownloads = initDownloads(); // Fork
 		initImport();
 		return () => {
 			clearInterval(updateTimer);
@@ -221,6 +223,7 @@
 			teardownWin();
 			teardownZoom();
 			teardownShortcuts();
+			teardownDownloads(); // Fork
 		};
 	});
 </script>
@@ -427,8 +430,11 @@
 						variant="outline"
 						class="-my-1 ml-1 h-7"
 						onclick={() => {
+							// Capture before clearing: Svelte 5 `{@const}` re-evaluates `t.action` reactively,
+							// so reading `action` after `ui.toast = null` dereferences null. (Fork fix)
+							const run = action.run;
 							ui.toast = null;
-							action.run();
+							run();
 						}}
 					>
 						{action.label}

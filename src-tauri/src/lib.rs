@@ -11,6 +11,7 @@ mod db;
 mod devicelink;
 mod diagnostics;
 mod discord;
+mod downloads; // Fork: configurable song downloading + auto-download
 mod hotkeys;
 mod http;
 mod import;
@@ -1154,6 +1155,7 @@ pub fn run() {
             // Fork: AI lyric translation; spawns nothing until first used.
             ai::init(&handle, &data_dir, app_state.clone());
             recs::init(&app_state); // Fork: region fallback cache + probe.
+            downloads::init(&handle, app_state.clone()); // Fork: song downloader + auto-download.
 
             app_state.set_auto_pause_enabled(
                 app_state.db.get_setting("auto_pause_other_audio").as_deref() == Some("true"),
@@ -1655,6 +1657,28 @@ pub fn run() {
             recs::commands::recs_get_config,
             recs::commands::recs_set_config,
             recs::commands::recs_status,
+            // Fork: song downloading and auto-download (src-tauri/src/downloads).
+            downloads::commands::downloads_get_config,
+            downloads::commands::downloads_set_config,
+            downloads::commands::downloads_preview_path,
+            downloads::commands::downloads_ffmpeg_status,
+            downloads::commands::downloads_list,
+            downloads::commands::downloads_enqueue,
+            downloads::commands::downloads_enqueue_playlist,
+            downloads::commands::downloads_cancel,
+            downloads::commands::downloads_retry,
+            downloads::commands::downloads_retry_all_failed,
+            downloads::commands::downloads_remove,
+            downloads::commands::downloads_clear_failed,
+            downloads::commands::downloads_delete_all,
+            downloads::commands::downloads_set_paused,
+            downloads::commands::downloads_verify,
+            downloads::commands::downloads_open_folder,
+            downloads::commands::downloads_reveal_file,
+            downloads::commands::downloads_watch_playlist,
+            downloads::commands::downloads_unwatch_playlist,
+            downloads::commands::downloads_sync_watched,
+            downloads::commands::downloads_on_song_saved,
         ]))
         .on_window_event(|window, event| {
             // Windows/Linux do not tell the page about minimize/restore.
@@ -1724,6 +1748,7 @@ pub fn run() {
                 }
                 mini::save_position(handle);
                 ai::shutdown(handle); // Fork
+                downloads::shutdown(handle); // Fork
             }
         });
 }

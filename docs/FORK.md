@@ -9,6 +9,7 @@ marked `Fork`.
 |---|---|
 | `src-tauri/src/recs/`, `crates/innertube/src/web_fallback.rs` | Region fallback: radio/autoplay, song search, home |
 | `src-tauri/src/ai/`, `sidecar/` | AI lyric translation through [pi-ai](https://github.com/earendil-works/pi/tree/main/packages/ai) |
+| `src-tauri/src/downloads/` | Song downloading, configurable paths/formats/metadata tagging, offline playback, and auto-download |
 | `crates/translation-cache/` | Optional shared translation cache server |
 | `ui/src/lib/fork/` | Fork settings, lyric translate control, fork strings (en, ko) |
 | `src-tauri/tauri.fork.conf.json` | Bundles the AI sidecar; points the updater at this fork |

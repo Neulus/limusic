@@ -28,6 +28,7 @@
 	import { keyOf } from '$lib/shortcuts';
 	import type { TrackSelection } from '$lib/selection.svelte';
 	import { Checkbox } from './ui/checkbox';
+	import { DownloadBadge } from '$lib/fork'; // Fork: downloaded / downloading badge
 
 	let {
 		song,
@@ -329,6 +330,9 @@
 				<span class="min-w-0 truncate text-sm font-medium {active ? 'text-primary' : ''}">
 					{song.title}
 				</span>
+				{#if !api.isLocalId(song.video_id)}
+					<DownloadBadge videoId={song.video_id} />
+				{/if}
 				{#if song.queued_by}
 					<span
 						class="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"

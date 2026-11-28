@@ -14,7 +14,9 @@
         Share08Icon,
         BookmarkAdd02Icon,
         BookmarkCheck02Icon,
+        Download01Icon,
     } from "@hugeicons/core-free-icons";
+    import { downloadAlbum, ft } from "$lib/fork"; // Fork: download album
     import TrackRow from "$lib/components/TrackRow.svelte";
     import TrackColumns, { chosen } from "$lib/components/TrackColumns.svelte";
     import { availableColumns, fitColumns } from "$lib/trackcolumns";
@@ -375,6 +377,14 @@
                             class="h-4 w-4"
                         />
                         {inLibrary ? t("library.in_library") : t("library.save_to_library")}
+                    </button>
+                    <button
+                        class="flex cursor-pointer items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-semibold transition hover:bg-accent/10 disabled:opacity-50"
+                        onclick={() => album && downloadAlbum(album)}
+                        disabled={!album.items.length}
+                    >
+                        <HugeiconsIcon icon={Download01Icon} class="h-4 w-4" />
+                        {ft("downloads.action_download_album")}
                     </button>
                 {/if}
                 <TrackSelectButton

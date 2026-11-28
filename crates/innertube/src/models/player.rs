@@ -260,6 +260,65 @@ pub enum AudioQuality {
     Auto,
 }
 
+/// Fork: container/codec preference when selecting an audio stream to download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioContainerPref {
+    Any,
+    /// Prefer AAC-in-MP4 (`.m4a`, itag 141/140/139) for native tagging + universal compatibility.
+    M4a,
+    /// Prefer Opus-in-WebM (itag 251/250/249).
+    Opus,
+}
+
+/// Fork: pick the best audio format honoring container preference and an optional bitrate ceiling.
+pub fn find_format_for_download(
+    data: &StreamingData,
+    quality: AudioQuality,
+    max_bitrate: Option<i64>,
+    pref: AudioContainerPref,
+) -> Option<&Format> {
+    let mut audio: Vec<&Format> = data.adaptive_formats.iter().filter(|f| f.is_audio()).collect();
+    if audio.is_empty() {
+        audio = data.formats.iter().flatten().filter(|f| f.is_audio()).collect();
+    }
+    if audio.is_empty() {
+        return None;
+    }
+    let original: Vec<&Format> = audio.iter().copied().filter(|f| f.is_original()).collect();
+    let audio = if original.is_empty() { audio } else { original };
+    let narrowed: Vec<&Format> = match pref {
+        AudioContainerPref::Any => Vec::new(),
+        AudioContainerPref::M4a => {
+            audio.iter().copied().filter(|f| f.mime_type.contains("mp4a")).collect()
+        }
+        AudioContainerPref::Opus => {
+            audio.iter().copied().filter(|f| f.mime_type.contains("opus")).collect()
+        }
+    };
+    let pool = if narrowed.is_empty() { audio } else { narrowed };
+    let cap = max_bitrate.or(match quality {
+        AudioQuality::Low => Some(128_000),
+        AudioQuality::High | AudioQuality::Auto => None,
+    });
+    if let Some(limit) = cap {
+        let under: Vec<&Format> = pool.iter().copied().filter(|f| f.bitrate <= limit).collect();
+        let chosen = if under.is_empty() { pool } else { under };
+        return chosen.into_iter().max_by(|a, b| {
+            a.is_original()
+                .cmp(&b.is_original())
+                .then(a.bitrate.cmp(&b.bitrate))
+                .then(a.codec_score().cmp(&b.codec_score()))
+        });
+    }
+    pool.into_iter().max_by(|a, b| {
+        a.quality_rank()
+            .cmp(&b.quality_rank())
+            .then(a.audio_channels.unwrap_or(2).cmp(&b.audio_channels.unwrap_or(2)))
+            .then(a.codec_score().cmp(&b.codec_score()))
+            .then(a.bitrate.cmp(&b.bitrate))
+    })
+}
+
 /// The rendition of a live HLS master playlist to hand mpv (#424), so it opens one and none of
 /// the others. A web client's variants are muxed picture and sound (itags 91-96): 144p and 240p
 /// carry HE-AAC (`mp4a.40.5`), 360p and up AAC-LC (`mp4a.40.2`), and the picture is never

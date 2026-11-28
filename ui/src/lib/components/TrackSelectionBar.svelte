@@ -5,6 +5,7 @@
 	import {
 		ArrowUpNarrowWideIcon,
 		ArrowDownWideNarrowIcon,
+		Download01Icon,
 		PlayListAddIcon,
 		PlayListRemoveIcon,
 		RepeatIcon,
@@ -17,6 +18,7 @@
 	import { lt } from '$lib/lt.svelte';
 	import { t } from '$lib/i18n.svelte';
 	import type { TrackSelection } from '$lib/selection.svelte';
+	import { downloadSongs, ft } from '$lib/fork'; // Fork: bulk download selected songs
 
 	// `onRemove` is only given where the list is one the user can edit (a playlist page they own);
 	// everywhere else there is nothing to remove from and the button is absent.
@@ -134,6 +136,11 @@
 							title={t('player.add_to_playlist')} aria-label={t('player.add_to_playlist')}
 							onclick={() => openAddManyToPlaylist([...selection.songs])}>
 							<HugeiconsIcon icon={PlayListAddIcon} class="h-4 w-4" />
+						</Button>
+						<Button variant="ghost" size="icon" disabled={blocked} onkeydown={onKey}
+							title={ft('downloads.action_download_selected')} aria-label={ft('downloads.action_download_selected')}
+							onclick={() => downloadSongs([...selection.songs])}>
+							<HugeiconsIcon icon={Download01Icon} class="h-4 w-4" />
 						</Button>
 					{/if}
 					{#if onRemove}

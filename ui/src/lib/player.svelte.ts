@@ -22,6 +22,7 @@ import { currentLocale, pushLocaleToRust, t } from './i18n.svelte';
 import { friendlyNetError, isUnreachable } from './neterr';
 import { whenBackOnline } from './reconnect';
 import { parseScrobbleConfig } from './scrobble';
+import { downloadsOnSongSaved } from './fork/downloads'; // Fork: auto-download saved song
 
 export const playback = $state({
 	now: null as NowPlaying | null,
@@ -1471,6 +1472,7 @@ export async function toggleSongLibrary(song: SongItem): Promise<void> {
 	try {
 		await api.setSongSaved(token);
 		invalidateCached(LIBRARY_SONGS_KEY); // the tab paints from cache; this changed what's in it
+		if (next) downloadsOnSongSaved(song).catch(() => {}); // Fork: auto-download saved song
 		toast.success(next ? t('library.saved_to_library') : t('toasts.removed_from_library'));
 	} catch (e) {
 		delete songLibrary[song.video_id];
@@ -1696,7 +1698,7 @@ function show(msg: string, kind: Toast['kind'], action?: ToastAction) {
 /** Sonner-shaped. Bare `toast(msg)` is a neutral notice; .success/.error pick the icon. */
 export const toast = Object.assign((msg: string) => show(msg, 'info'), {
 	info: (msg: string, action?: ToastAction) => show(msg, 'info', action),
-	success: (msg: string) => show(msg, 'success'),
+	success: (msg: string, action?: ToastAction) => show(msg, 'success', action), // Fork: optional action button
 	error: (msg: string) => show(msg, 'error')
 });
 

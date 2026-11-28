@@ -12,6 +12,7 @@
 		Add01Icon,
 		CloudSyncIcon,
 		CloudUploadIcon,
+		Download01Icon,
 		DriveIcon,
 		MusicNote01Icon,
 		MusicNoteSquare02Icon,
@@ -46,6 +47,7 @@
 	import { t } from '$lib/i18n.svelte';
 	import { openImport } from '$lib/import.svelte';
 	import ExperimentalBadge from '$lib/components/ExperimentalBadge.svelte';
+	import { DownloadsLibrary, ft } from '$lib/fork'; // Fork: Downloads library tab
 
 	// `?tab=local` so anything that sends you back here (an album whose files were deleted) lands
 	// on the tab you came from instead of a sign-in prompt.
@@ -240,6 +242,9 @@
 			<Tabs.Trigger value="local">
 				<HugeiconsIcon icon={DriveIcon} class="h-4 w-4" /> {t('library.local_tab')}
 			</Tabs.Trigger>
+			<Tabs.Trigger value="downloads">
+				<HugeiconsIcon icon={Download01Icon} class="h-4 w-4" /> {ft('downloads.library_tab')}
+			</Tabs.Trigger>
 		</Tabs.List>
 		<!-- Every branch below is gated on `tab`, because bits-ui never unmounts an inactive panel: it
 		     renders every one and hides the inactive ones. Left alone, opening Library builds each card twice
@@ -314,7 +319,8 @@
 			{/if}
 		</Tabs.Content>
 		<Tabs.Content value="local">{#if tab === 'local'}<LocalMusic />{/if}</Tabs.Content>
-		{#if tab === 'local' || tab === 'songs' || tab === 'uploads'}
+		<Tabs.Content value="downloads">{#if tab === 'downloads'}<DownloadsLibrary />{/if}</Tabs.Content>
+		{#if tab === 'local' || tab === 'downloads' || tab === 'songs' || tab === 'uploads'}
 			<!-- nothing else: the grid states below have no bearing on these three -->
 		{:else if loading}
 			<div class="card-grid">

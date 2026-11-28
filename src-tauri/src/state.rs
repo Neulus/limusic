@@ -1421,6 +1421,10 @@ impl AppState {
                 ResolveError::LocalMissing(path.to_owned())
             });
         }
+        // Fork: offline-first playback from a completed download on disk when enabled.
+        if let Some(data) = crate::downloads::offline_playback_data(self, video_id) {
+            return Ok(data);
+        }
         // Latency cache first (context/11) — honor expiry, never a source of truth.
         //
         // The URL has to outlive the *track*, not just the load. googlevideo keeps serving a
@@ -2877,7 +2881,7 @@ impl AppState {
         tracing::debug!(index = next_idx, "gapless lookahead primed");
     }
 
-    async fn current_item(&self) -> Option<SongItem> {
+    pub(crate) async fn current_item(&self) -> Option<SongItem> {
         let q = self.queue.lock().await;
         q.items.get(q.current).cloned()
     }
@@ -3686,6 +3690,9 @@ impl AppState {
             crate::notify::track_changed(&self.app, &item.title, &item.artists, even_focused);
         }
         self.lastfm.set_track(item);
+        if stream_client != "restored" {
+            crate::downloads::on_track_started(&self.app, item); // Fork: auto-download on play
+        }
         // New track ⇒ let the next position tick through immediately instead of waiting out the
         // ~1s throttle, so a restored seek position (and the play-state self-heal) lands at once.
         self.last_media_push.store(0, Ordering::Relaxed);

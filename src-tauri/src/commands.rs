@@ -1725,7 +1725,11 @@ pub async fn rate(state: St<'_>, video_id: String, rating: Rating) -> Result<(),
     // Before the write, not after: a `refresh_from_next` round trip already in flight was asked
     // before this rating existed, so its answer is stale from here on either way (issue #93).
     state.rate_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    state.it.rate(client, &video_id, rating).await.map_err(|e| e.to_string())
+    state.it.rate(client, &video_id, rating).await.map_err(|e| e.to_string())?;
+    if rating == Rating::Like {
+        crate::downloads::on_track_liked(&state.app, &video_id); // Fork: auto-download on like
+    }
+    Ok(())
 }
 
 /// Add a song to the library (Library ▸ Songs), or take it out. `token` comes from the row's own
@@ -1908,6 +1912,9 @@ pub async fn add_to_playlist(
     // Also on `false`: YouTube refusing a duplicate means the playlist holds the track, which is
     // exactly what the index should say. A stale index is how it got asked in the first place.
     state.db.add_playlist_track(&playlist_id, &video_id);
+    if added {
+        crate::downloads::on_playlist_added(&state.app, &playlist_id, &video_id, None); // Fork
+    }
     Ok(added)
 }
 
@@ -2363,6 +2370,7 @@ pub async fn add_to_local_playlist(
     items: Vec<SongItem>,
 ) -> Result<Vec<bool>, String> {
     let key = local_key(&playlist_id)?;
+    let hooks: Vec<SongItem> = items.clone(); // Fork: keep items for auto-download hook
     let rows = items
         .into_iter()
         .map(|song| {
@@ -2371,7 +2379,13 @@ pub async fn add_to_local_playlist(
             Ok((song.video_id, json))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    state.db.add_local_playlist_tracks(key, &rows, crate::db::now_secs()).map_err(db_err)
+    let res = state.db.add_local_playlist_tracks(key, &rows, crate::db::now_secs()).map_err(db_err)?;
+    for (song, &added) in hooks.into_iter().zip(res.iter()) {
+        if added {
+            crate::downloads::on_playlist_added(&state.app, &playlist_id, &song.video_id.clone(), Some(song)); // Fork
+        }
+    }
+    Ok(res)
 }
 
 #[tauri::command]

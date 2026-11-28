@@ -46,6 +46,7 @@
 	import { mergeSaved, orderLibrary } from '$lib/personal';
 	import { t } from '$lib/i18n.svelte';
 	import { imp } from '$lib/import.svelte';
+	import { DownloadSidebarPill } from '$lib/fork'; // Fork: active download progress pill
 
 	const nav = $derived([
 		{ href: '/', label: t('nav.home'), icon: Home01Icon },
@@ -264,6 +265,8 @@
 			{/if}
 		</button>
 	{/if}
+
+	<DownloadSidebarPill {collapsed} />
 
 	<!-- Playlists. Hidden on the icon rail (needs labels; matches YTM's collapsed rail). flex-1 lets
 	     the list fill the space and scroll. Always there, signed out included: a playlist can be

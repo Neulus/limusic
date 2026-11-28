@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use innertube::{
-    find_format, find_video_format, pick_hls_variant, rustypipe_fallback, AudioQuality, Clients,
-    Format, InnerTube, Live, PlayerResponse, StreamingData, YouTubeClient, MAIN_CLIENT,
-    STREAM_FALLBACK_ORDER, UPLOAD_FALLBACK_ORDER,
+    find_format, find_format_for_download, find_video_format, pick_hls_variant, rustypipe_fallback,
+    AudioContainerPref, AudioQuality, Clients, Format, InnerTube, Live, PlayerResponse,
+    StreamingData, YouTubeClient, MAIN_CLIENT, STREAM_FALLBACK_ORDER, UPLOAD_FALLBACK_ORDER,
 };
 use tokio::sync::Mutex;
 
@@ -962,6 +962,195 @@ impl Orchestrator {
             stream_client: client.to_owned(),
         }
     }
+
+    /// Fork: resolve a downloadable audio stream honoring container preference (`M4a` / `Opus` /
+    /// `Any`) and optional bitrate ceiling. Reuses the same client chain, STS, PoToken, cipher,
+    /// `n`-transform and tail-range validation as playback.
+    pub async fn resolve_download(
+        &self,
+        video_id: &str,
+        is_upload: bool,
+        quality: AudioQuality,
+        max_bitrate: Option<i64>,
+        pref: AudioContainerPref,
+        disabled: &HashSet<String>,
+    ) -> Result<DownloadStream, ResolveError> {
+        let logged_in = self.it.is_logged_in();
+        let visitor = self.it.visitor_data();
+        let order: &[&str] =
+            if is_upload { &UPLOAD_FALLBACK_ORDER } else { &STREAM_FALLBACK_ORDER };
+        let playlist_id = is_upload.then_some("MLPT");
+
+        let sts = self.cipher.signature_timestamp().await;
+        let wants_pot = std::iter::once(MAIN_CLIENT)
+            .chain(order.iter().copied())
+            .filter(|k| !disabled.contains(*k))
+            .any(|k| self.clients.get(k).is_some_and(|c| c.use_web_po_tokens));
+        let session_pot_owned = match &visitor {
+            Some(vd) if wants_pot => self.potoken.get_session_po_token(vd).await,
+            _ => None,
+        };
+        let session_pot = session_pot_owned.as_deref();
+
+        let main_client = self.clients.get(MAIN_CLIENT);
+        let mut main_resp = match main_client {
+            Some(c) if !disabled.contains(MAIN_CLIENT) => {
+                self.it.player(c, video_id, playlist_id, sts, session_pot).await.ok()
+            }
+            _ => None,
+        };
+        if logged_in && main_resp.as_ref().is_some_and(|r| r.playability_status.is_age_gated()) {
+            if let Some(cc) = self.clients.get("WEB_CREATOR") {
+                let cc_pot = if cc.use_web_po_tokens { session_pot } else { None };
+                let cc_sts = if cc.use_signature_timestamp { sts } else { None };
+                if let Ok(r) = self.it.player(cc, video_id, playlist_id, cc_sts, cc_pot).await {
+                    main_resp = Some(r);
+                }
+            }
+        }
+        let main_ok = main_resp.as_ref().is_some_and(|r| r.playability_status.is_ok());
+        let mut login_wanted = main_resp
+            .as_ref()
+            .filter(|_| !main_ok)
+            .is_some_and(|r| r.playability_status.status == "LOGIN_REQUIRED");
+        let mut reached = main_resp.is_some();
+
+        let last_idx = order.len() as isize - 1;
+        for idx in -1..=last_idx {
+            let (key, resp): (String, PlayerResponse) = if idx == -1 {
+                if !main_ok
+                    || disabled.contains(MAIN_CLIENT)
+                    || blacklist_blocks(
+                        &*self.web_remix_failed.lock().await,
+                        video_id,
+                        Instant::now(),
+                    )
+                {
+                    continue;
+                }
+                (MAIN_CLIENT.to_owned(), main_resp.clone().unwrap())
+            } else {
+                let key = order[idx as usize];
+                if disabled.contains(key) {
+                    continue;
+                }
+                let Some(client) = self.clients.get(key) else { continue };
+                if client.login_required && !logged_in {
+                    continue;
+                }
+                let client_pot = if client.use_web_po_tokens { session_pot } else { None };
+                if client.use_web_po_tokens && client_pot.is_none() {
+                    continue;
+                }
+                let client_sts = if client.use_signature_timestamp { sts } else { None };
+                let answered =
+                    self.it.player(client, video_id, playlist_id, client_sts, client_pot).await;
+                reached |= answered.is_ok();
+                match answered {
+                    Ok(r) if r.playability_status.is_ok() => (key.to_owned(), r),
+                    Ok(r) => {
+                        login_wanted |= r.playability_status.status == "LOGIN_REQUIRED";
+                        continue;
+                    }
+                    Err(_) => continue,
+                }
+            };
+
+            if !matches!(resp.live(), Live::No) {
+                continue;
+            }
+            let Some(streaming) = resp.streaming_data.as_ref() else { continue };
+            let Some(format) = find_format_for_download(streaming, quality, max_bitrate, pref)
+            else {
+                continue;
+            };
+            let Some(mut url) = self.find_url(format, video_id).await else {
+                continue;
+            };
+            let client = self.clients.get(&key);
+            let needs_n = is_youtube_stream(&url)
+                && (client.is_some_and(|c| c.use_web_po_tokens)
+                    || NEEDS_N_TRANSFORM.contains(&key.as_str()));
+            if needs_n {
+                url = self.sign(url, client, video_id, visitor.as_deref()).await;
+            }
+            let headers =
+                stream_headers(client.map(|c| c.user_agent.clone()), self.it.cookie(), is_upload);
+            if self.validate_stream(&url, &headers, content_length(format)).await {
+                let vd = main_resp
+                    .as_ref()
+                    .and_then(|r| r.video_details.as_ref())
+                    .or(resp.video_details.as_ref());
+                return Ok(DownloadStream {
+                    url,
+                    headers,
+                    mime_type: format.mime_type.clone(),
+                    itag: format.itag as i64,
+                    bitrate: format.bitrate,
+                    content_length: content_length(format),
+                    title: vd.and_then(|v| v.title.clone()),
+                    artists: vd.and_then(|v| v.author.clone()),
+                    duration_secs: vd
+                        .and_then(|v| v.length_seconds.as_deref())
+                        .and_then(|s| s.parse::<u64>().ok()),
+                    thumbnail: main_resp
+                        .as_ref()
+                        .and_then(best_thumbnail)
+                        .or_else(|| best_thumbnail(&resp)),
+                    stream_client: key,
+                });
+            }
+            if needs_n {
+                self.self_heal();
+            }
+        }
+
+        if is_upload {
+            return Err(ResolveError::UploadUnavailable(video_id.to_owned()));
+        }
+        // Last-ditch fallback via rustypipe.
+        let prefer_high = matches!(quality, AudioQuality::High | AudioQuality::Auto);
+        match rustypipe_fallback::resolve(video_id, prefer_high).await {
+            Ok(c) if self.validate_stream(&c.url, &HashMap::new(), Some(c.size)).await => {
+                let mime = match c.itag {
+                    139..=141 | 256 | 258 => "audio/mp4; codecs=\"mp4a.40.2\"",
+                    249..=251 => "audio/webm; codecs=\"opus\"",
+                    _ => "audio/mp4",
+                };
+                Ok(DownloadStream {
+                    url: c.url,
+                    headers: HashMap::new(),
+                    mime_type: mime.to_owned(),
+                    itag: c.itag as i64,
+                    bitrate: 0,
+                    content_length: (c.size > 0).then_some(c.size),
+                    title: c.title,
+                    artists: None,
+                    duration_secs: c.duration_secs.map(|s| s as u64),
+                    thumbnail: None,
+                    stream_client: "rustypipe".to_owned(),
+                })
+            }
+            Ok(_) => Err(nothing_played(video_id, logged_in, login_wanted, true)),
+            Err(e) => Err(nothing_played(video_id, logged_in, login_wanted, reached || e.answered())),
+        }
+    }
+}
+
+/// Fork: resolved audio stream details for downloading and tagging.
+#[derive(Debug, Clone)]
+pub struct DownloadStream {
+    pub url: String,
+    pub headers: HashMap<String, String>,
+    pub mime_type: String,
+    pub itag: i64,
+    pub bitrate: i64,
+    pub content_length: Option<u64>,
+    pub title: Option<String>,
+    pub artists: Option<String>,
+    pub duration_secs: Option<u64>,
+    pub thumbnail: Option<String>,
+    pub stream_client: String,
 }
 
 /// A format's byte length, when it reported one. `"0"` (an RSS-feed enclosure, #294) reads as

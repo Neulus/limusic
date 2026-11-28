@@ -68,7 +68,7 @@
 	import LyricsSourcesSettings from '$lib/components/LyricsSourcesSettings.svelte';
 	import EnhancedLyricsSettings from '$lib/components/EnhancedLyricsSettings.svelte';
 	import LanguagePicker from '$lib/components/LanguagePicker.svelte';
-	import { AiSettings, RecsSettings, forkTabs, takeForkSettingsTab } from '$lib/fork';
+	import { AiSettings, DownloadSettings, RecsSettings, forkTabs, takeForkSettingsTab } from '$lib/fork';
 
 	type TabId = SettingsTab;
 	const TABS = $derived<{ id: TabId; label: string; hint: string; icon: typeof Settings02Icon }[]>([
@@ -935,6 +935,8 @@
 					<ScrobbleSettings {settings} />
 				{:else if tab === 'devices'}
 					<DevicesSettings />
+				{:else if tab === 'downloads'}
+					<DownloadSettings />
 				{:else if tab === 'ai'}
 					<AiSettings />
 				{:else if tab === 'themes'}

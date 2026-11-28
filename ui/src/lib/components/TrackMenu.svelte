@@ -60,6 +60,7 @@
 	import { lt } from '$lib/lt.svelte';
 	import { t } from '$lib/i18n.svelte';
 	import { invalidateCachedPrefix } from '$lib/pagecache';
+	import { DownloadTrackMenuItems } from '$lib/fork'; // Fork: song download menu items
 
 	let {
 		song,
@@ -408,6 +409,9 @@
 			>
 				<HugeiconsIcon icon={PreferenceVerticalIcon} class="h-4 w-4" /> {t('dialogs.tempo_pitch.title')}
 			</button>
+		{/if}
+		{#if !isLocal}
+			<DownloadTrackMenuItems {song} onDone={() => (menuOpen = false)} />
 		{/if}
 		<!-- Always here, including the player bar at full width where the + button is right there:
 		     people look for this in the menu and miss the icon. -->

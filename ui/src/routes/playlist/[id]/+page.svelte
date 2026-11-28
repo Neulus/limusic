@@ -24,8 +24,11 @@
 		ArrowUpDownIcon,
 		ComputerIcon,
 		SpotifyIcon,
-		Search01Icon
+		Search01Icon,
+		Download01Icon,
+		FolderSyncIcon
 	} from '@hugeicons/core-free-icons';
+	import { downloadPlaylist, toggleWatchPlaylist, isPlaylistWatched, ft } from '$lib/fork'; // Fork: playlist downloads
 	import { Button, buttonVariants } from '$lib/components/ui/button';
 	import { cn } from '$lib/utils';
 	import { Switch } from '$lib/components/ui/switch';
@@ -1329,6 +1332,28 @@
 								{selection}
 								class="-ml-2 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition hover:bg-muted hover:text-foreground"
 							/>
+							{#if !isOnRepeat}
+								{@const watched = isPlaylistWatched(id)}
+								<Button
+									variant="outline"
+									size="sm"
+									class="gap-1.5"
+									disabled={!pl.items.length}
+									onclick={() => downloadPlaylist(id, pl?.title)}
+								>
+									<HugeiconsIcon icon={Download01Icon} class="h-4 w-4" />
+									{ft('downloads.action_download_playlist')}
+								</Button>
+								<Button
+									variant={watched ? 'secondary' : 'ghost'}
+									size="sm"
+									class="gap-1.5 {watched ? 'text-primary' : 'text-muted-foreground'}"
+									onclick={() => toggleWatchPlaylist(id, pl?.title ?? id)}
+								>
+									<HugeiconsIcon icon={FolderSyncIcon} class="h-4 w-4" />
+									{ft(watched ? 'downloads.action_auto_downloading' : 'downloads.action_auto_download')}
+								</Button>
+							{/if}
 						</div>
 						<!-- Pushed to the far end of the header, away from the play controls. At the narrowest window a
 						     long sort label (another language, "Newest first") would clip it, so the row wraps and
