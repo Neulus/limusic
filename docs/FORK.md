@@ -25,8 +25,8 @@ leaves most of the music out (checked from a Korean IP, 2026-11-28):
 | Radio, autoplay (`next` with `RDAMVM…`) | only the seed song | YouTube's own mix (WEB client, same `RDAMVM` id) with every row re-read through YouTube Music for clean title/artist; then Deezer, Last.fm, ListenBrainz |
 | Song search | "no results"; the unfiltered search has only artists, albums and videos tagged as podcast episodes | Deezer and MusicBrainz find the song, the resolver maps it to a YouTube video (album page → song search → YouTube video search) |
 | Home, Explore, Charts, Moods, New releases | "YouTube Music is only available to Premium members" | Discover home from your local history, similar artists and charts |
-| Artist page | albums and singles, no songs shelf | — |
-| Curated `RDCLAK…` playlists | empty | — |
+| Artist page | albums and singles, no songs shelf | Top Songs shelf built from Deezer top tracks + the artist's own `MPRE…` releases |
+| Curated `RDCLAK…` playlists | empty | Hydrated via YouTube's WEB client (`browse`/`next`) and bare YouTube Music `next` per track |
 | Albums, `PL…` playlists, playback | work | — |
 
 Fallbacks only run when YouTube Music comes back empty, so the app behaves exactly like upstream

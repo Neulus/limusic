@@ -71,6 +71,17 @@ pub struct WebShelf {
     pub items: Vec<WebLockup>,
 }
 
+/// A playlist or curated mix read off YouTube's plain `WEB` client (`browse` or `next`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebPlaylist {
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub description: Option<String>,
+    pub thumbnail: Option<String>,
+    pub items: Vec<WebVideo>,
+}
+
 impl InnerTube {
     /// The radio YouTube (not YouTube Music) builds on `video_id`: `next` as the WEB client with
     /// `playlist_id` (default `RDAMVM<video_id>`). The seed is normally the first row.
@@ -91,6 +102,73 @@ impl InnerTube {
         playlist_id: &str,
     ) -> Result<Vec<WebVideo>, Error> {
         self.web_next(web, None, playlist_id).await
+    }
+
+    /// A curated or mix playlist (`RDCLAK…`, `VLRDCLAK…`, `RDEM…`, …) via the WEB client: tries
+    /// `browse` on `VL<id>` for full header + track list, and falls back to `next` on `<id>` when
+    /// YouTube serves the station only through its watch-next playlist panel.
+    pub async fn web_playlist(
+        &self,
+        web: &YouTubeClient,
+        playlist_id: &str,
+    ) -> Result<WebPlaylist, Error> {
+        let raw_id = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+        let browse_id = format!("VL{raw_id}");
+
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BrowseBody {
+            context: crate::models::context::Context,
+            browse_id: String,
+        }
+        let browse_body = BrowseBody { context: self.context_anonymous(web), browse_id };
+        let browse_res = self.post_no_heal("browse", web, &browse_body, false).await;
+        let mut page = match &browse_res {
+            Ok(v) => parse_web_playlist(v),
+            Err(_) => WebPlaylist::default(),
+        };
+
+        if page.items.is_empty() {
+            #[derive(Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct NextBody {
+                context: crate::models::context::Context,
+                playlist_id: String,
+            }
+            let next_body =
+                NextBody { context: self.context_anonymous(web), playlist_id: raw_id.to_owned() };
+            match self.post_no_heal("next", web, &next_body, false).await {
+                Ok(v) => {
+                    let mix = parse_web_mix_page(&v);
+                    if page.title.is_none() {
+                        page.title = mix.title;
+                    }
+                    if page.subtitle.is_none() {
+                        page.subtitle = mix.subtitle;
+                    }
+                    if page.description.is_none() {
+                        page.description = mix.description;
+                    }
+                    if page.thumbnail.is_none() {
+                        page.thumbnail = mix.thumbnail;
+                    }
+                    page.items = mix.items;
+                }
+                Err(e) => {
+                    if let Err(browse_err) = browse_res {
+                        return Err(browse_err);
+                    }
+                    if page.title.is_none() {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+
+        if page.thumbnail.is_none() {
+            page.thumbnail = page.items.first().and_then(|v| v.thumbnail.clone());
+        }
+        Ok(page)
     }
 
     async fn web_next(
@@ -198,6 +276,128 @@ pub fn parse_web_mix(root: &Value) -> Vec<WebVideo> {
         });
     }
     out
+}
+
+/// Header + rows of a WEB `next` playlist panel (e.g. curated `RDCLAK…` stations and mixes).
+pub fn parse_web_mix_page(root: &Value) -> WebPlaylist {
+    let panel = root
+        .pointer("/contents/twoColumnWatchNextResults/playlist/playlist")
+        .or_else(|| find_all(root, "playlistPanelRenderer").into_iter().next());
+    let title = panel.and_then(|p| {
+        p.get("title")
+            .and_then(|t| t.as_str().map(str::to_owned).or_else(|| text(t)))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    });
+    let subtitle = panel.and_then(|p| {
+        p.get("ownerName")
+            .or_else(|| p.get("shortBylineText"))
+            .or_else(|| p.get("longBylineText"))
+            .and_then(|v| v.as_str().map(str::to_owned).or_else(|| text(v)))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    });
+    let items = parse_web_mix(root);
+    let thumbnail = items.first().and_then(|v| v.thumbnail.clone());
+    WebPlaylist { title, subtitle, description: None, thumbnail, items }
+}
+
+/// Header + rows of a WEB `browse` playlist page (`VL…`). Supports both the classic
+/// `playlistHeaderRenderer` + `playlistVideoRenderer` layout and the newer `pageHeaderViewModel`.
+pub fn parse_web_playlist(root: &Value) -> WebPlaylist {
+    let header = find_all(root, "playlistHeaderRenderer").into_iter().next();
+    let page_header = find_all(root, "pageHeaderViewModel").into_iter().next();
+    let meta = find_all(root, "playlistMetadataRenderer").into_iter().next();
+    let micro = find_all(root, "microformatDataRenderer").into_iter().next();
+
+    let str_or_text = |v: &Value| -> Option<String> {
+        v.as_str()
+            .map(str::to_owned)
+            .or_else(|| text(v))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+
+    let title = header
+        .and_then(|h| h.get("title").and_then(str_or_text))
+        .or_else(|| {
+            page_header.and_then(|h| {
+                h.pointer("/title/dynamicTextViewModel/text/content")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+        })
+        .or_else(|| meta.and_then(|m| m.get("title").and_then(str_or_text)))
+        .or_else(|| micro.and_then(|m| m.get("title").and_then(str_or_text)));
+
+    let subtitle = header
+        .and_then(|h| {
+            h.get("ownerText")
+                .or_else(|| h.get("bylineText"))
+                .or_else(|| h.get("numVideosText"))
+                .and_then(str_or_text)
+        })
+        .or_else(|| {
+            page_header.and_then(|h| {
+                find_all(h, "metadataParts")
+                    .into_iter()
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .find_map(|p| p.pointer("/text/content").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+        });
+
+    let description = header
+        .and_then(|h| h.get("descriptionText").and_then(str_or_text))
+        .or_else(|| meta.and_then(|m| m.get("description").and_then(str_or_text)))
+        .or_else(|| micro.and_then(|m| m.get("description").and_then(str_or_text)));
+
+    let header_thumb = header
+        .and_then(|h| {
+            h.pointer("/playlistHeaderBanner/heroPlaylistThumbnailRenderer/thumbnail")
+                .and_then(|t| thumbnail(Some(t)))
+        })
+        .or_else(|| {
+            page_header.and_then(|h| {
+                find_all(h.get("heroImage").unwrap_or(&Value::Null), "sources")
+                    .into_iter()
+                    .filter_map(Value::as_array)
+                    .find_map(|s| s.last()?.get("url")?.as_str().map(str::to_owned))
+            })
+        })
+        .or_else(|| micro.and_then(|m| thumbnail(m.get("thumbnail"))));
+
+    let mut items: Vec<WebVideo> = Vec::new();
+    for v in find_all(root, "playlistVideoRenderer") {
+        let Some(video_id) = v.get("videoId").and_then(Value::as_str) else { continue };
+        if items.iter().any(|o| o.video_id == video_id) {
+            continue;
+        }
+        let Some(title) = v.get("title").and_then(text) else { continue };
+        let byline = v.get("shortBylineText").or_else(|| v.get("longBylineText"));
+        let channel = byline.and_then(text).unwrap_or_default();
+        items.push(WebVideo {
+            video_id: video_id.to_owned(),
+            title,
+            topic: is_topic(&channel),
+            channel,
+            channel_id: byline.and_then(first_browse_id),
+            duration: v.get("lengthText").and_then(text),
+            thumbnail: thumbnail(v.get("thumbnail")),
+            artist_channel: false,
+        });
+    }
+    if items.is_empty() {
+        items = parse_web_mix(root);
+    }
+    let thumbnail = header_thumb.or_else(|| items.first().and_then(|v| v.thumbnail.clone()));
+
+    WebPlaylist { title, subtitle, description, thumbnail, items }
 }
 
 /// The video rows of a WEB `search` response, in YouTube's order. Shelves, ads and channel rows
@@ -438,6 +638,69 @@ mod tests {
         );
         assert_eq!(visitor_country("not base64!"), None);
         assert_eq!(visitor_country(""), None);
+    }
+
+    #[test]
+    fn web_mix_page_reads_panel_title_and_rows() {
+        let page = parse_web_mix_page(&fixture("web_next_mix.json"));
+        assert_eq!(page.title.as_deref(), Some("Mix - aespa 에스파 'Supernova' MV"));
+        assert_eq!(page.items.len(), 4);
+        assert!(page.thumbnail.as_deref().is_some_and(|t| t.contains("phuiiNCxRMg")));
+    }
+
+    #[test]
+    fn web_playlist_reads_header_and_video_rows() {
+        let root = serde_json::json!({
+            "header": {
+                "playlistHeaderRenderer": {
+                    "title": { "simpleText": "K-HITLIST" },
+                    "ownerText": { "runs": [{ "text": "YouTube Music" }] },
+                    "descriptionText": { "simpleText": "Today's biggest K-Pop hits." },
+                    "playlistHeaderBanner": {
+                        "heroPlaylistThumbnailRenderer": {
+                            "thumbnail": { "thumbnails": [{ "url": "https://img/khit.jpg" }] }
+                        }
+                    }
+                }
+            },
+            "contents": {
+                "items": [
+                    {
+                        "playlistVideoRenderer": {
+                            "videoId": "vid1",
+                            "title": { "runs": [{ "text": "Supernova" }] },
+                            "shortBylineText": { "runs": [{ "text": "aespa - Topic" }] },
+                            "lengthText": { "simpleText": "2:59" },
+                            "thumbnail": { "thumbnails": [{ "url": "https://img/1.jpg" }] }
+                        }
+                    },
+                    {
+                        "playlistVideoRenderer": {
+                            "videoId": "vid1",
+                            "title": { "runs": [{ "text": "Duplicate" }] }
+                        }
+                    },
+                    {
+                        "playlistVideoRenderer": {
+                            "videoId": "vid2",
+                            "title": { "simpleText": "Whiplash" },
+                            "shortBylineText": { "runs": [{ "text": "aespa" }] },
+                            "lengthText": { "simpleText": "3:04" }
+                        }
+                    }
+                ]
+            }
+        });
+        let pl = parse_web_playlist(&root);
+        assert_eq!(pl.title.as_deref(), Some("K-HITLIST"));
+        assert_eq!(pl.subtitle.as_deref(), Some("YouTube Music"));
+        assert_eq!(pl.description.as_deref(), Some("Today's biggest K-Pop hits."));
+        assert_eq!(pl.thumbnail.as_deref(), Some("https://img/khit.jpg"));
+        assert_eq!(pl.items.len(), 2);
+        assert_eq!(pl.items[0].video_id, "vid1");
+        assert!(pl.items[0].topic);
+        assert_eq!(pl.items[1].video_id, "vid2");
+        assert!(!pl.items[1].topic);
     }
 
     #[cfg(feature = "integration-tests")]

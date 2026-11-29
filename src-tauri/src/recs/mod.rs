@@ -16,6 +16,7 @@
 
 pub mod commands;
 
+mod browse;
 mod cache;
 mod home;
 mod profile;
@@ -36,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::Db;
 use crate::state::AppState;
 
+pub use browse::{artist, playlist};
 pub use home::home;
 pub use radio::{artist_seed, autoplay_batch, filter_ytm_radio, hydrate_radio, start_radio};
 pub use search::{search, search_all, search_videos};

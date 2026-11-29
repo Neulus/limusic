@@ -1433,9 +1433,9 @@ pub async fn get_playlist(
     if is_local_playlist(&id) {
         return local_playlist_page(&state, &id);
     }
-    let client = metadata_client(&state)?;
     let sort = sort.map(|s| (s, desc.unwrap_or(false)));
-    let mut page = state.it.playlist(client, &id, sort).await.map_err(|e| e.to_string())?;
+    // Fork: hydrate curated RDCLAK… playlists when YouTube Music returns empty.
+    let mut page = crate::recs::playlist(&state, &id, sort).await?;
     // Alongside YouTube's own thumbnail, not over it: the dialog offers to drop the custom one.
     page.cover = custom_cover(&state, &id);
     Ok(page)
@@ -1593,8 +1593,7 @@ pub async fn get_album(state: St<'_>, id: String) -> Result<AlbumPage, String> {
 /// An artist page. `id` is the channel browseId (`UC…`).
 #[tauri::command]
 pub async fn get_artist(state: St<'_>, id: String) -> Result<ArtistPage, String> {
-    let client = metadata_client(&state)?;
-    state.it.artist(client, &id).await.map_err(|e| e.to_string())
+    crate::recs::artist(&state, &id).await // Fork
 }
 
 /// The artist page's "Appears on" shelf (#456). `songs_id` is the page's `topSongsId`. Its own

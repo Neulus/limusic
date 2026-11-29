@@ -500,6 +500,16 @@ pub fn start(ai: &Ai, app: &AppHandle, db: &Arc<Db>, job: Job, mode: Mode) {
     {
         let mut jobs = ai.jobs.lock().unwrap();
         if jobs.running.contains(&key) {
+            if mode != Mode::Auto {
+                let active = jobs
+                    .states
+                    .get(&job.video_id)
+                    .map(|(_, s)| s.clone())
+                    .filter(|s| matches!(s.state, Phase::Queued | Phase::Translating))
+                    .unwrap_or_else(|| AiTranslationState::new(&job.video_id, Phase::Translating));
+                drop(jobs);
+                ai.set_state(app, active, true);
+            }
             return;
         }
         let recent = jobs.failed.get(&key).is_some_and(|at| at.elapsed() < RETRY_AFTER);

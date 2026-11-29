@@ -250,8 +250,7 @@ async fn convert_channel_shelves(ctx: Ctx<'_>, shelves: Vec<WebShelf>, ko: bool)
         let mut videos = Vec::new();
         for item in shelf.items {
             match item.kind {
-                // Only `PL…` playlists work in restricted regions; `RDCLAK…` / `station` come back empty.
-                "playlist" if is_playable_playlist(&item.id) => {
+                "playlist" | "station" if is_playable_playlist(&item.id) => {
                     playlists.push(playlist_lockup_to_card(item));
                 }
                 "video" => videos.push(item),
@@ -296,7 +295,7 @@ async fn convert_channel_shelves(ctx: Ctx<'_>, shelves: Vec<WebShelf>, ko: bool)
 
 pub(crate) fn is_playable_playlist(id: &str) -> bool {
     let raw = id.strip_prefix("VL").unwrap_or(id);
-    raw.starts_with("PL") || raw.starts_with("OLAK5uy_")
+    raw.starts_with("PL") || raw.starts_with("OLAK5uy_") || raw.starts_with("RDCLAK")
 }
 
 pub(crate) fn playlist_lockup_to_card(l: WebLockup) -> BrowseItem {
@@ -354,10 +353,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filters_curated_rdclak_and_prefixes_vl_on_pl_playlists() {
+    fn allows_pl_and_curated_rdclak_and_prefixes_vl_on_playlists() {
         assert!(is_playable_playlist("PL4fGSI1pDJn6jXS_Tv_N9B8Z0HTRVJE0m"));
         assert!(is_playable_playlist("VLPL4fGSI1pDJn6jXS_Tv_N9B8Z0HTRVJE0m"));
-        assert!(!is_playable_playlist("RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs"));
+        assert!(is_playable_playlist("RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs"));
+        assert!(!is_playable_playlist("RDAMVMphuiiNCxRMg"));
 
         let card = playlist_lockup_to_card(WebLockup {
             id: "PL4fGSI1pDJn6jXS_Tv_N9B8Z0HTRVJE0m".into(),

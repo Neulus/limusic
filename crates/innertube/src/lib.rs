@@ -45,4 +45,4 @@ pub use rustypipe_fallback::{FallbackError, StreamCandidate};
 pub use transport::{
     cookie_sapisid, generate_cpn, without_healing, Error, Healing, InnerTube, Session, Watchtime,
 };
-pub use web_fallback::{visitor_country, WebLockup, WebShelf, WebVideo};
+pub use web_fallback::{visitor_country, WebLockup, WebPlaylist, WebShelf, WebVideo};

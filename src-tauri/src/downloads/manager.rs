@@ -88,10 +88,30 @@ struct AlbumEnrichment {
     track_numbers: HashMap<String, u32>,
 }
 
+#[derive(Clone)]
+struct RunningJob {
+    cancel: Arc<AtomicBool>,
+    /// Set by `remove` / `delete_all` so a finishing worker never resurrects the deleted DB row
+    /// or leaves freshly moved files/sidecars behind on disk.
+    removed: Arc<AtomicBool>,
+    /// When `removed` is set, also delete any pre-existing skipped file if requested.
+    delete_file: Arc<AtomicBool>,
+}
+
+impl RunningJob {
+    fn new() -> Self {
+        Self {
+            cancel: Arc::new(AtomicBool::new(false)),
+            removed: Arc::new(AtomicBool::new(false)),
+            delete_file: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
 struct QueueInner {
     pending: VecDeque<DownloadRequest>,
     pending_ids: HashSet<String>,
-    running: HashMap<String, Arc<AtomicBool>>, // video_id -> cancel flag
+    running: HashMap<String, RunningJob>, // video_id -> active job flags
     progress: HashMap<String, ActiveProgress>,
     paused: bool,
     shutting_down: bool,
@@ -186,8 +206,8 @@ impl DownloadManager {
     pub async fn shutdown(&self) {
         let mut g = self.inner.lock().await;
         g.shutting_down = true;
-        for flag in g.running.values() {
-            flag.store(true, Ordering::SeqCst);
+        for job in g.running.values() {
+            job.cancel.store(true, Ordering::SeqCst);
         }
         drop(g);
         self.wakeup.notify_waiters();
@@ -328,16 +348,16 @@ impl DownloadManager {
             if g.pending_ids.remove(video_id) {
                 g.pending.retain(|r| r.song.video_id != video_id);
             }
-            if let Some(flag) = g.running.get(video_id) {
-                flag.store(true, Ordering::SeqCst);
+            if let Some(job) = g.running.get(video_id) {
+                job.cancel.store(true, Ordering::SeqCst);
             }
             g.progress.remove(video_id);
-        }
-        if let Some(mut rec) = self.state.db.with_conn(|c| store::get(c, video_id)) {
-            if rec.status != "completed" {
-                rec.status = "cancelled".into();
-                rec.error = None;
-                let _ = self.state.db.with_conn(|c| store::upsert(c, &rec));
+            if let Some(mut rec) = self.state.db.with_conn(|c| store::get(c, video_id)) {
+                if rec.status != "completed" {
+                    rec.status = "cancelled".into();
+                    rec.error = None;
+                    let _ = self.state.db.with_conn(|c| store::upsert(c, &rec));
+                }
             }
         }
         self.emit_snapshot().await;
@@ -390,17 +410,30 @@ impl DownloadManager {
     }
 
     pub async fn remove(&self, video_id: &str, delete_file: bool) -> Result<(), String> {
-        self.cancel(video_id).await;
-        if let Some(rec) = self.state.db.with_conn(|c| store::get(c, video_id)) {
-            if delete_file && !rec.file_path.is_empty() {
-                let p = Path::new(&rec.file_path);
-                if p.exists() {
-                    let _ = std::fs::remove_file(p);
-                }
-                tagger::remove_track_sidecars(p);
+        {
+            let mut g = self.inner.lock().await;
+            if g.pending_ids.remove(video_id) {
+                g.pending.retain(|r| r.song.video_id != video_id);
             }
+            if let Some(job) = g.running.get(video_id) {
+                job.cancel.store(true, Ordering::SeqCst);
+                job.removed.store(true, Ordering::SeqCst);
+                if delete_file {
+                    job.delete_file.store(true, Ordering::SeqCst);
+                }
+            }
+            g.progress.remove(video_id);
+            if let Some(rec) = self.state.db.with_conn(|c| store::get(c, video_id)) {
+                if delete_file && !rec.file_path.is_empty() {
+                    let p = Path::new(&rec.file_path);
+                    if p.exists() {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    tagger::remove_track_sidecars(p);
+                }
+            }
+            self.state.db.with_conn(|c| store::delete(c, video_id)).map_err(|e| e.to_string())?;
         }
-        self.state.db.with_conn(|c| store::delete(c, video_id)).map_err(|e| e.to_string())?;
         self.emit_snapshot().await;
         Ok(())
     }
@@ -416,26 +449,30 @@ impl DownloadManager {
     }
 
     pub async fn delete_all(&self, delete_files: bool) -> Result<usize, String> {
-        {
+        let n = {
             let mut g = self.inner.lock().await;
             g.pending.clear();
             g.pending_ids.clear();
-            for flag in g.running.values() {
-                flag.store(true, Ordering::SeqCst);
-            }
-            g.progress.clear();
-        }
-        let all = self.state.db.with_conn(store::list_all);
-        if delete_files {
-            for rec in &all {
-                if !rec.file_path.is_empty() {
-                    let p = Path::new(&rec.file_path);
-                    let _ = std::fs::remove_file(p);
-                    tagger::remove_track_sidecars(p);
+            for job in g.running.values() {
+                job.cancel.store(true, Ordering::SeqCst);
+                job.removed.store(true, Ordering::SeqCst);
+                if delete_files {
+                    job.delete_file.store(true, Ordering::SeqCst);
                 }
             }
-        }
-        let n = self.state.db.with_conn(store::delete_all).map_err(|e| e.to_string())?;
+            g.progress.clear();
+            let all = self.state.db.with_conn(store::list_all);
+            if delete_files {
+                for rec in &all {
+                    if !rec.file_path.is_empty() {
+                        let p = Path::new(&rec.file_path);
+                        let _ = std::fs::remove_file(p);
+                        tagger::remove_track_sidecars(p);
+                    }
+                }
+            }
+            self.state.db.with_conn(store::delete_all).map_err(|e| e.to_string())?
+        };
         self.emit_snapshot().await;
         Ok(n)
     }
@@ -696,8 +733,7 @@ impl DownloadManager {
         } else {
             format!("VL{playlist_id}")
         };
-        let page =
-            self.state.it.playlist(client, &browse_id, None).await.map_err(|e| e.to_string())?;
+        let page = crate::recs::playlist(&self.state, &browse_id, None).await?;
         let title = page.title.or(title_hint);
         let mut songs = page.items;
         let mut cont = page.continuation;
@@ -756,7 +792,7 @@ impl DownloadManager {
 
     async fn coordinator_loop(self: Arc<Self>) {
         loop {
-            let mut to_spawn: Vec<(DownloadRequest, Arc<AtomicBool>)> = Vec::new();
+            let mut to_spawn: Vec<(DownloadRequest, RunningJob)> = Vec::new();
             {
                 let cfg = DownloadConfig::load(&self.state.db);
                 let max_c = cfg.max_concurrent.clamp(1, 5);
@@ -769,8 +805,8 @@ impl DownloadManager {
                         let Some(req) = g.pending.pop_front() else { break };
                         let vid = req.song.video_id.clone();
                         g.pending_ids.remove(&vid);
-                        let cancel = Arc::new(AtomicBool::new(false));
-                        g.running.insert(vid.clone(), cancel.clone());
+                        let job = RunningJob::new();
+                        g.running.insert(vid.clone(), job.clone());
                         g.progress.insert(
                             vid.clone(),
                             ActiveProgress {
@@ -781,7 +817,7 @@ impl DownloadManager {
                                 speed_bps: 0,
                             },
                         );
-                        to_spawn.push((req, cancel));
+                        to_spawn.push((req, job));
                     }
                 }
             }
@@ -792,47 +828,78 @@ impl DownloadManager {
             }
 
             self.emit_snapshot().await;
-            for (req, cancel) in to_spawn {
+            for (req, job) in to_spawn {
                 let me = self.clone();
                 tauri::async_runtime::spawn(async move {
-                    me.run_job(req, cancel).await;
+                    me.run_job(req, job).await;
                 });
             }
         }
     }
 
-    async fn run_job(self: Arc<Self>, req: DownloadRequest, cancel: Arc<AtomicBool>) {
+    async fn run_job(self: Arc<Self>, req: DownloadRequest, job: RunningJob) {
         let vid = req.song.video_id.clone();
         let cfg = DownloadConfig::load(&self.state.db);
-        self.set_db_status(&vid, "downloading", None);
-        self.emit_snapshot().await;
+        let res = if job.cancel.load(Ordering::SeqCst) {
+            Err(JobError::Cancelled)
+        } else {
+            self.set_db_status(&vid, "downloading", None);
+            self.emit_snapshot().await;
+            self.execute_download(&req, &cfg, &job.cancel).await
+        };
 
-        let res = self.execute_download(&req, &cfg, &cancel).await;
-
+        let mut completed_ok = false;
         {
             let mut g = self.inner.lock().await;
-            g.running.remove(&vid);
+            if g.running.get(&vid).is_some_and(|cur| Arc::ptr_eq(&cur.cancel, &job.cancel)) {
+                g.running.remove(&vid);
+            }
             g.progress.remove(&vid);
+
+            let cancelled = job.cancel.load(Ordering::SeqCst);
+            let removed = job.removed.load(Ordering::SeqCst);
+            let delete_file = job.delete_file.load(Ordering::SeqCst);
+
+            match res {
+                Ok((rec, wrote_file)) if cancelled || removed => {
+                    if (wrote_file || (removed && delete_file)) && !rec.file_path.is_empty() {
+                        let p = Path::new(&rec.file_path);
+                        let _ = std::fs::remove_file(p);
+                        tagger::remove_track_sidecars(p);
+                    }
+                    if !removed {
+                        self.set_db_status(&vid, "cancelled", None);
+                    }
+                    tracing::info!(video_id = %vid, removed, "download cancelled after completion");
+                }
+                Ok((rec, _)) => {
+                    let _ = self.state.db.with_conn(|c| store::upsert(c, &rec));
+                    completed_ok = true;
+                    tracing::info!(video_id = %vid, path = %rec.file_path, "download completed");
+                }
+                Err(JobError::Cancelled) => {
+                    if !removed {
+                        self.set_db_status(&vid, "cancelled", None);
+                    }
+                    tracing::info!(video_id = %vid, removed, "download cancelled");
+                }
+                Err(JobError::Failed(msg)) => {
+                    if !removed {
+                        if cancelled {
+                            self.set_db_status(&vid, "cancelled", None);
+                        } else {
+                            self.set_db_status(&vid, "failed", Some(msg.clone()));
+                        }
+                    }
+                    tracing::warn!(video_id = %vid, error = %msg, "download failed");
+                }
+            }
         }
 
-        match res {
-            Ok(rec) => {
-                let _ = self.state.db.with_conn(|c| store::upsert(c, &rec));
-                if cfg.add_to_local_folders {
-                    let dir = cfg.resolved_dir(&self.app);
-                    crate::local::add_folder(&self.state.db, dir.to_string_lossy().into_owned());
-                    crate::local::allow_music_paths(&self.app, &self.state.db);
-                }
-                tracing::info!(video_id = %vid, path = %rec.file_path, "download completed");
-            }
-            Err(JobError::Cancelled) => {
-                self.set_db_status(&vid, "cancelled", None);
-                tracing::info!(video_id = %vid, "download cancelled");
-            }
-            Err(JobError::Failed(msg)) => {
-                self.set_db_status(&vid, "failed", Some(msg.clone()));
-                tracing::warn!(video_id = %vid, error = %msg, "download failed");
-            }
+        if completed_ok && cfg.add_to_local_folders {
+            let dir = cfg.resolved_dir(&self.app);
+            crate::local::add_folder(&self.state.db, dir.to_string_lossy().into_owned());
+            crate::local::allow_music_paths(&self.app, &self.state.db);
         }
 
         self.emit_snapshot().await;
@@ -879,7 +946,7 @@ impl DownloadManager {
         req: &DownloadRequest,
         cfg: &DownloadConfig,
         cancel: &AtomicBool,
-    ) -> Result<DownloadRecord, JobError> {
+    ) -> Result<(DownloadRecord, bool), JobError> {
         let vid = &req.song.video_id;
         check_cancel(cancel)?;
 
@@ -1014,6 +1081,7 @@ impl DownloadManager {
         let final_path = match template::resolve_conflict(rendered.clone(), cfg.conflict_policy) {
             Some(p) => p,
             None => {
+                check_cancel(cancel)?;
                 // Skip policy and file already exists on disk — record it as completed!
                 let size = std::fs::metadata(&rendered).map(|m| m.len()).unwrap_or(0);
                 let mut song = req.song.clone();
@@ -1021,32 +1089,35 @@ impl DownloadManager {
                 song.artists = artists.clone();
                 song.album = album.clone();
                 song.thumbnail = thumbnail.clone();
-                return Ok(DownloadRecord {
-                    video_id: vid.clone(),
-                    title,
-                    artists,
-                    album,
-                    album_id: req.song.album_id.clone(),
-                    album_artist,
-                    track_number: track_num,
-                    total_tracks,
-                    disc_number: req.disc_number,
-                    year,
-                    duration: req.song.duration.clone(),
-                    thumbnail,
-                    playlist_id: req.playlist_id.clone(),
-                    playlist_title: req.playlist_title.clone(),
-                    file_path: rendered.to_string_lossy().into_owned(),
-                    file_size: size,
-                    format: final_ext.to_owned(),
-                    bitrate: (stream.bitrate > 0).then_some(stream.bitrate),
-                    status: "completed".into(),
-                    error: None,
-                    auto_downloaded: req.auto_downloaded,
-                    created_at: now_secs(),
-                    completed_at: Some(now_secs()),
-                    song,
-                });
+                return Ok((
+                    DownloadRecord {
+                        video_id: vid.clone(),
+                        title,
+                        artists,
+                        album,
+                        album_id: req.song.album_id.clone(),
+                        album_artist,
+                        track_number: track_num,
+                        total_tracks,
+                        disc_number: req.disc_number,
+                        year,
+                        duration: req.song.duration.clone(),
+                        thumbnail,
+                        playlist_id: req.playlist_id.clone(),
+                        playlist_title: req.playlist_title.clone(),
+                        file_path: rendered.to_string_lossy().into_owned(),
+                        file_size: size,
+                        format: final_ext.to_owned(),
+                        bitrate: (stream.bitrate > 0).then_some(stream.bitrate),
+                        status: "completed".into(),
+                        error: None,
+                        auto_downloaded: req.auto_downloaded,
+                        created_at: now_secs(),
+                        completed_at: Some(now_secs()),
+                        song,
+                    },
+                    false,
+                ));
             }
         };
 
@@ -1160,12 +1231,22 @@ impl DownloadManager {
             lrc.unwrap_or(plain)
         });
 
+        if cancel.load(Ordering::SeqCst) {
+            cleanup();
+            return Err(JobError::Cancelled);
+        }
+
         // Tag the working file in `spawn_blocking` (note: rename/move to final path first or tag
         // with proper extension so lofty recognizes the container!).
         if let Err(e) = rename_replacing(&work_path, &final_path).await {
             cleanup();
             return Err(JobError::Failed(format!("could not move file to destination: {e}")));
         }
+
+        let cleanup_final = || {
+            let _ = std::fs::remove_file(&final_path);
+            tagger::remove_track_sidecars(&final_path);
+        };
 
         let tag_path = final_path.clone();
         let tag_meta = meta.clone();
@@ -1191,9 +1272,17 @@ impl DownloadManager {
                 tracing::warn!(video_id = %vid, error = %e, "downloads: tagging task panicked")
             }
         }
+        if cancel.load(Ordering::SeqCst) {
+            cleanup_final();
+            return Err(JobError::Cancelled);
+        }
 
         tagger::write_sidecars(&final_path, &meta, &cfg.metadata, cover.as_ref(), lyrics.as_ref())
             .await;
+        if cancel.load(Ordering::SeqCst) {
+            cleanup_final();
+            return Err(JobError::Cancelled);
+        }
 
         let file_size = tokio::fs::metadata(&final_path).await.map(|m| m.len()).unwrap_or(0);
         let mut song = req.song.clone();
@@ -1202,32 +1291,35 @@ impl DownloadManager {
         song.album = album.clone();
         song.thumbnail = thumbnail.clone();
 
-        Ok(DownloadRecord {
-            video_id: vid.clone(),
-            title,
-            artists,
-            album,
-            album_id: req.song.album_id.clone(),
-            album_artist,
-            track_number: track_num,
-            total_tracks,
-            disc_number: req.disc_number,
-            year,
-            duration: req.song.duration.clone(),
-            thumbnail,
-            playlist_id: req.playlist_id.clone(),
-            playlist_title: req.playlist_title.clone(),
-            file_path: final_path.to_string_lossy().into_owned(),
-            file_size,
-            format: final_ext.to_owned(),
-            bitrate: (stream.bitrate > 0).then_some(stream.bitrate),
-            status: "completed".into(),
-            error: None,
-            auto_downloaded: req.auto_downloaded,
-            created_at: now,
-            completed_at: Some(now_secs()),
-            song,
-        })
+        Ok((
+            DownloadRecord {
+                video_id: vid.clone(),
+                title,
+                artists,
+                album,
+                album_id: req.song.album_id.clone(),
+                album_artist,
+                track_number: track_num,
+                total_tracks,
+                disc_number: req.disc_number,
+                year,
+                duration: req.song.duration.clone(),
+                thumbnail,
+                playlist_id: req.playlist_id.clone(),
+                playlist_title: req.playlist_title.clone(),
+                file_path: final_path.to_string_lossy().into_owned(),
+                file_size,
+                format: final_ext.to_owned(),
+                bitrate: (stream.bitrate > 0).then_some(stream.bitrate),
+                status: "completed".into(),
+                error: None,
+                auto_downloaded: req.auto_downloaded,
+                created_at: now,
+                completed_at: Some(now_secs()),
+                song,
+            },
+            true,
+        ))
     }
 
     async fn fetch_album_enrichment(&self, album_id: &str) -> Option<AlbumEnrichment> {
@@ -1300,15 +1392,23 @@ impl DownloadManager {
                 while pos < total_len {
                     check_cancel(cancel)?;
                     let end = (pos + CHUNK_BYTES - 1).min(total_len - 1);
-                    let chunk_bytes =
-                        fetch_range_with_retry(client, url, headers, pos, end, cancel, |n| {
+                    let chunk_bytes = fetch_range_with_retry(
+                        client,
+                        url,
+                        headers,
+                        pos,
+                        end,
+                        total_len,
+                        cancel,
+                        |n| {
                             downloaded += n as u64;
-                        })
-                        .await?;
+                        },
+                    )
+                    .await?;
                     file.write_all(&chunk_bytes)
                         .await
                         .map_err(|e| JobError::Failed(format!("write file: {e}")))?;
-                    pos = end + 1;
+                    pos += chunk_bytes.len() as u64;
                     let elapsed = started.elapsed().as_secs_f64().max(0.05);
                     let speed = (downloaded as f64 / elapsed) as u64;
                     let should_emit =
@@ -1406,12 +1506,100 @@ async fn probe_total_len(
         .ok()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeExpectation {
+    /// A valid `206 Partial Content` response delivering `usize` bytes starting at `start`.
+    Partial(usize),
+    /// A `200 OK` full-resource response at `start == 0` delivering the whole `u64` stream.
+    Full(u64),
+}
+
+impl RangeExpectation {
+    fn expected_bytes(self) -> usize {
+        match self {
+            RangeExpectation::Partial(n) => n,
+            RangeExpectation::Full(total) => total as usize,
+        }
+    }
+}
+
+/// Parse `Content-Range: bytes <start>-<end>/<total|*>` into `(start, end, total)`.
+fn parse_content_range(header: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = header.trim().strip_prefix("bytes ")?.trim();
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_s, end_s) = range_part.trim().split_once('-')?;
+    let start: u64 = start_s.trim().parse().ok()?;
+    let end: u64 = end_s.trim().parse().ok()?;
+    if end < start {
+        return None;
+    }
+    let total =
+        if total_part.trim() == "*" { None } else { Some(total_part.trim().parse::<u64>().ok()?) };
+    Some((start, end, total))
+}
+
+/// Verify HTTP status, `Content-Range`, and `Content-Length` for a bounded range request.
+/// Rejects `200 OK` mid-stream (which would duplicate bytes from offset 0) and mismatched offsets.
+fn validate_range_headers(
+    status: reqwest::StatusCode,
+    content_range: Option<&str>,
+    content_length: Option<u64>,
+    start: u64,
+    end: u64,
+    total_len: u64,
+) -> Result<RangeExpectation, String> {
+    if status == reqwest::StatusCode::PARTIAL_CONTENT {
+        let expected_u64 = match content_range {
+            Some(cr) => {
+                let (r_start, r_end, r_total) = parse_content_range(cr)
+                    .ok_or_else(|| format!("invalid Content-Range header: {cr}"))?;
+                if r_start != start || r_end > end {
+                    return Err(format!(
+                        "unexpected Content-Range {cr} for requested bytes={start}-{end}"
+                    ));
+                }
+                if let Some(rt) = r_total {
+                    if rt != total_len {
+                        return Err(format!(
+                            "Content-Range total {rt} disagreed with expected {total_len}"
+                        ));
+                    }
+                }
+                r_end - r_start + 1
+            }
+            None => end - start + 1,
+        };
+        if let Some(cl) = content_length {
+            if cl != expected_u64 {
+                return Err(format!(
+                    "Content-Length {cl} disagreed with expected chunk size {expected_u64}"
+                ));
+            }
+        }
+        let expected = usize::try_from(expected_u64)
+            .map_err(|_| format!("chunk size {expected_u64} overflows usize"))?;
+        return Ok(RangeExpectation::Partial(expected));
+    }
+
+    if status == reqwest::StatusCode::OK {
+        if start == 0 && content_length.is_none_or(|cl| cl == total_len) {
+            usize::try_from(total_len)
+                .map_err(|_| format!("full response size {total_len} overflows usize"))?;
+            return Ok(RangeExpectation::Full(total_len));
+        }
+        return Err(format!("upstream ignored Range bytes={start}-{end} (HTTP 200 OK)"));
+    }
+
+    Err(format!("upstream HTTP {status}"))
+}
+
 async fn fetch_range_with_retry<F>(
     client: &reqwest::Client,
     url: &str,
     headers: &HashMap<String, String>,
     start: u64,
     end: u64,
+    total_len: u64,
     cancel: &AtomicBool,
     mut on_bytes: F,
 ) -> Result<Vec<u8>, JobError>
@@ -1429,14 +1617,50 @@ where
             req = req.header(k.as_str(), v.as_str());
         }
         match tokio::time::timeout(STALL_TIMEOUT, req.send()).await {
-            Ok(Ok(resp)) if resp.status().is_success() => {
-                let mut buf = Vec::with_capacity((end - start + 1) as usize);
+            Ok(Ok(resp)) => {
+                let status = resp.status();
+                let content_range = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let content_length = resp.content_length();
+                let expectation = match validate_range_headers(
+                    status,
+                    content_range.as_deref(),
+                    content_length,
+                    start,
+                    end,
+                    total_len,
+                ) {
+                    Ok(exp) => exp,
+                    Err(e) => {
+                        last_err = e;
+                        if attempt + 1 < MAX_CHUNK_RETRIES {
+                            tokio::time::sleep(Duration::from_millis(400 * (attempt as u64 + 1)))
+                                .await;
+                        }
+                        continue;
+                    }
+                };
+                let expected_len = expectation.expected_bytes();
+                let mut buf = Vec::with_capacity(expected_len.min(CHUNK_BYTES as usize));
                 let mut stream = resp.bytes_stream();
                 let mut ok = true;
                 loop {
                     check_cancel(cancel)?;
                     match tokio::time::timeout(STALL_TIMEOUT, stream.next()).await {
-                        Ok(Some(Ok(b))) => buf.extend_from_slice(&b),
+                        Ok(Some(Ok(b))) => {
+                            if buf.len().saturating_add(b.len()) > expected_len {
+                                last_err = format!(
+                                    "chunk exceeded expected length ({} > {expected_len} bytes)",
+                                    buf.len().saturating_add(b.len())
+                                );
+                                ok = false;
+                                break;
+                            }
+                            buf.extend_from_slice(&b);
+                        }
                         Ok(Some(Err(e))) => {
                             last_err = e.to_string();
                             ok = false;
@@ -1450,13 +1674,17 @@ where
                         }
                     }
                 }
-                if ok && !buf.is_empty() {
+                if ok && buf.len() == expected_len {
                     on_bytes(buf.len());
                     return Ok(buf);
                 }
-            }
-            Ok(Ok(resp)) => {
-                last_err = format!("upstream HTTP {}", resp.status());
+                if ok {
+                    last_err = format!(
+                        "short chunk: got {} of {} bytes for bytes={start}-{end}",
+                        buf.len(),
+                        expected_len
+                    );
+                }
             }
             Ok(Err(e)) => {
                 last_err = e.to_string();
@@ -1552,4 +1780,77 @@ pub fn reveal_file_in_os(path: &Path) -> Result<(), String> {
         c
     };
     cmd.spawn().map(|_| ()).map_err(|e| format!("could not reveal file: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::StatusCode;
+
+    #[test]
+    fn parses_valid_and_rejects_malformed_content_range() {
+        assert_eq!(parse_content_range("bytes 0-99/1000"), Some((0, 99, Some(1000))));
+        assert_eq!(parse_content_range("bytes 100-199/*"), Some((100, 199, None)));
+        assert_eq!(parse_content_range("bytes 50-10/100"), None);
+        assert_eq!(parse_content_range("items 0-10/100"), None);
+        assert_eq!(parse_content_range("bytes */100"), None);
+    }
+
+    #[test]
+    fn range_validation_enforces_206_bounds_and_rejects_midstream_200() {
+        // Exact 206 Partial Content
+        assert_eq!(
+            validate_range_headers(
+                StatusCode::PARTIAL_CONTENT,
+                Some("bytes 0-99/500"),
+                Some(100),
+                0,
+                99,
+                500,
+            ),
+            Ok(RangeExpectation::Partial(100))
+        );
+        // Server-capped shorter 206 Partial Content starting at exact offset
+        assert_eq!(
+            validate_range_headers(
+                StatusCode::PARTIAL_CONTENT,
+                Some("bytes 100-149/500"),
+                Some(50),
+                100,
+                199,
+                500,
+            ),
+            Ok(RangeExpectation::Partial(50))
+        );
+        // 206 with mismatched start offset is rejected
+        assert!(validate_range_headers(
+            StatusCode::PARTIAL_CONTENT,
+            Some("bytes 0-99/500"),
+            Some(100),
+            100,
+            199,
+            500,
+        )
+        .is_err());
+        // 206 with mismatched Content-Length is rejected
+        assert!(validate_range_headers(
+            StatusCode::PARTIAL_CONTENT,
+            Some("bytes 0-99/500"),
+            Some(90),
+            0,
+            99,
+            500,
+        )
+        .is_err());
+        // 200 OK at start == 0 with matching total_len is accepted as a full response
+        assert_eq!(
+            validate_range_headers(StatusCode::OK, None, Some(500), 0, 99, 500),
+            Ok(RangeExpectation::Full(500))
+        );
+        // 200 OK mid-stream (start > 0) is rejected so bytes aren't duplicated from 0
+        assert!(validate_range_headers(StatusCode::OK, None, Some(500), 100, 199, 500).is_err());
+        // Other 2xx/4xx statuses are rejected
+        assert!(validate_range_headers(StatusCode::NO_CONTENT, None, None, 0, 99, 500).is_err());
+        assert!(validate_range_headers(StatusCode::FORBIDDEN, None, None, 0, 99, 500).is_err());
+    }
 }

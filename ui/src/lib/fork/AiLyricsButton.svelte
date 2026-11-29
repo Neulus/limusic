@@ -90,11 +90,17 @@
 		return () => void sub.then((u) => u());
 	});
 
+	// Close the popover whenever a translation starts running.
+	$effect(() => {
+		if (busy) menuOpen = false;
+	});
+
 	// Where this song stands, whenever the song changes or AI is switched on.
 	$effect(() => {
 		const id = track.videoId;
 		menuOpen = false;
 		lastForce = false;
+		starting = false;
 		if (!enabled) return;
 		let live = true;
 		st = null;
@@ -109,6 +115,8 @@
 	});
 
 	async function translate(force: boolean) {
+		if (busy) return;
+		const vid = track.videoId;
 		menuOpen = false;
 		lastForce = force;
 		st = null;
@@ -121,7 +129,7 @@
 				run: () => openForkSettings('ai')
 			});
 		} finally {
-			starting = false;
+			if (track.videoId === vid) starting = false;
 		}
 	}
 
@@ -147,9 +155,10 @@
 				<div class="my-1 h-px bg-border/60"></div>
 				<button
 					type="button"
+					disabled={busy}
 					onclick={() => translate(true)}
 					title={ft('lyrics.force_translate_hint')}
-					class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+					class="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
 				>
 					<HugeiconsIcon icon={RefreshIcon} class="h-3.5 w-3.5 shrink-0" />
 					<span>{ft('lyrics.force_translate')}</span>
@@ -171,10 +180,11 @@
 		<button
 			type="button"
 			{onclick}
+			disabled={busy}
 			aria-busy={busy}
 			aria-label={label}
 			title={label}
-			class="flex shrink-0 items-center rounded-full px-2 py-0.5 transition-colors hover:bg-foreground/10 {busy
+			class="flex shrink-0 items-center rounded-full px-2 py-0.5 transition-colors hover:bg-foreground/10 disabled:pointer-events-none {busy
 				? 'cursor-default'
 				: 'cursor-pointer'} {tone}"
 		>
