@@ -69,16 +69,24 @@ jobs:
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="$GITHUB_REF_NAME"; DRY=false
           else
+            # Pushing `master` together with a `v*` tag triggers both workflows; let the tag run
+            # handle the build instead of spawning a duplicate dry-run matrix.
+            if [ -n "$(git tag --points-at "$GITHUB_SHA" 'v*')" ]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "skipping dry run: $GITHUB_SHA is already tagged for release"
+              exit 0
+            fi
             # A sha, not the branch name: the legs check out `tag`, and a later push must not
             # change what this run builds.
             TAG="$GITHUB_SHA"; DRY=true
           fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "dry=$DRY" >> "$GITHUB_OUTPUT"
           echo "building $TAG (dry run: $DRY)"
 
       - name: Publish the release (tags only)
-        if: steps.what.outputs.dry == 'false'
+        if: steps.what.outputs.skip != 'true' && steps.what.outputs.dry == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.what.outputs.tag }}
@@ -116,6 +124,7 @@ jobs:
           fi
 
       - name: Dispatch the platform builds
+        if: steps.what.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.what.outputs.tag }}

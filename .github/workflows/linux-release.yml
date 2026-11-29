@@ -286,16 +286,18 @@ jobs:
           #
           # Fork: linuxdeploy runs its bundled ancient patchelf over every externalBin, which fails
           # on (and would corrupt the appended JS bundle of) Bun's single-file limusic-ai binary.
-          # Build the AppDir without externalBin, place limusic-ai straight into usr/bin/ before
-          # fix-appdir-tls.sh repacks and signs the AppImage, and build the .deb separately (dpkg
-          # copies externalBin untouched).
-          tauri build --bundles appimage --config src-tauri/tauri.fork.conf.json \
-            --config '{"build":{"beforeBuildCommand":""},"bundle":{"externalBin":[]}}'
+          # Compile the Rust binary once (`--no-bundle`), then bundle the AppDir without externalBin
+          # (placing limusic-ai straight into usr/bin/ before fix-appdir-tls.sh repacks and signs
+          # the AppImage), and bundle the .deb separately (dpkg copies externalBin untouched) —
+          # using `tauri bundle` so Cargo does not recompile the app a second time.
+          tauri build --no-bundle --config src-tauri/tauri.fork.conf.json \
+            --config '{"build":{"beforeBuildCommand":""}}'
+          tauri bundle --bundles appimage --config src-tauri/tauri.fork.conf.json \
+            --config '{"bundle":{"externalBin":[]}}'
           install -m 0755 src-tauri/binaries/limusic-ai-x86_64-unknown-linux-gnu \
             target/release/bundle/appimage/limusic.AppDir/usr/bin/limusic-ai
           if [ "$PRERELEASE" = false ]; then
-            tauri build --bundles deb --config '{"build":{"beforeBuildCommand":""}}' \
-              --config src-tauri/tauri.fork.conf.json
+            tauri bundle --bundles deb --config src-tauri/tauri.fork.conf.json
           fi
           # Strip the bundled TLS trust stack + gio modules out of the AppDir and repack: they are
           # coupled to the build host's config and leave the webview with no TLS backend anywhere

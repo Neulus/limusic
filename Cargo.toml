@@ -27,14 +27,30 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 rand = "0.8"
 listen-protocol = { path = "crates/listen-protocol" }
 
-# Release profile: thin LTO + one codegen unit for cross-crate optimization, symbols stripped
-# for size (this binary ships via AppImage self-update — size = every user's download).
+# Release profile: size-optimized + parallel thin LTO (default 16 codegen units) + stripped
+# symbols for faster builds and smaller updater downloads. Hot audio/karaoke DSP crates stay at
+# opt-level = 3 below.
 # panic stays "unwind": an abort in the mpv event thread or a tokio task would kill playback
 # for the whole app instead of degrading.
 [profile.release]
+opt-level = "s"
 lto = "thin"
-codegen-units = 1
 strip = "symbols"
+
+[profile.release.package.karaoke]
+opt-level = 3
+
+[profile.release.package.realfft]
+opt-level = 3
+
+[profile.release.package.flacenc]
+opt-level = 3
+
+[profile.release.package.rubato]
+opt-level = 3
+
+[profile.release.package.ort]
+opt-level = 3
 
 # karaoke DSP is far too slow unoptimized in dev builds
 [profile.dev.package.karaoke]
