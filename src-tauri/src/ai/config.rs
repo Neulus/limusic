@@ -6,7 +6,10 @@ use crate::db::Db;
 
 const SETTING: &str = "ai_config";
 
-/// Shared cache URL baked in at build time (`LIMUSIC_TRANSLATION_CACHE_URL`); none by default.
+/// Default shared cache URL used when `LIMUSIC_TRANSLATION_CACHE_URL` is not set at build time.
+const DEFAULT_SHARED_URL: &str = "https://lyricism.neulus.com";
+/// Shared cache URL override baked in at build time (`LIMUSIC_TRANSLATION_CACHE_URL`); an empty
+/// value disables the built-in default.
 const BUILT_IN_SHARED_URL: Option<&str> = option_env!("LIMUSIC_TRANSLATION_CACHE_URL");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +73,11 @@ impl AiConfig {
     /// The shared cache's base URL (no trailing slash), if there is one to talk to.
     pub fn shared_base(&self) -> Option<String> {
         let url = self.shared_url.trim();
-        let url = if url.is_empty() { BUILT_IN_SHARED_URL.unwrap_or("").trim() } else { url };
+        let url = if url.is_empty() {
+            BUILT_IN_SHARED_URL.unwrap_or(DEFAULT_SHARED_URL).trim()
+        } else {
+            url
+        };
         (!url.is_empty()).then(|| url.trim_end_matches('/').to_owned())
     }
 
@@ -136,6 +143,9 @@ mod tests {
         assert!(c.shared_read && c.shared_write && c.accept_other_models);
         assert_eq!(c.provider, "openai-codex");
         assert!(c.model.is_empty() && c.target_lang.is_empty() && c.shared_url.is_empty());
+        if BUILT_IN_SHARED_URL.is_none() {
+            assert_eq!(c.shared_base().as_deref(), Some(DEFAULT_SHARED_URL));
+        }
         // A blob from an older build, missing fields, fills in the defaults.
         let partial: AiConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert_eq!(partial, AiConfig { enabled: true, ..AiConfig::default() });
