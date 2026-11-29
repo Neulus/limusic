@@ -3,7 +3,12 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
-import { extractCompletedEntries, matchesTargetScript } from "../src/translate.ts";
+import {
+  diagnoseTargetScript,
+  extractCompletedEntries,
+  matchesTargetScript,
+  parseReply,
+} from "../src/translate.ts";
 
 const MAIN = join(import.meta.dir, "..", "src", "main.ts");
 
@@ -331,9 +336,10 @@ describe("limusic-ai translate (faux provider)", () => {
     expect(result.lines).toEqual(["ko: One", "ko: Two"]);
   });
 
-  test("gives up with bad_output after the retry", async () => {
+  test("gives up with bad_output after retries and names the missing line", async () => {
     const response = await sidecar.request("translate", request("[faux:bad]", ["One", "Two"]));
     expect(response.error?.code).toBe("bad_output");
+    expect(response.error?.message).toContain("missing line(s) 1");
   });
 
   test("all-empty input needs no model call", async () => {
@@ -370,19 +376,100 @@ describe("limusic-ai translate (faux provider)", () => {
     expect(response.error?.code).toBe("bad_request");
   });
 
-  test("extractCompletedEntries parses streaming JSON incrementally", () => {
-    expect(extractCompletedEntries('{"lines": ["안녕')).toEqual([]);
-    expect(extractCompletedEntries('{"lines": ["안녕", "세\\"계", nu')).toEqual(["안녕", '세"계']);
-    expect(extractCompletedEntries('{"lines": ["안녕", null, "끝"]}')).toEqual(["안녕", null, "끝"]);
-    expect(extractCompletedEntries('```json\n{"lines": ["a", "b"]}\n```')).toEqual(["a", "b"]);
+  test("extractCompletedEntries parses streaming keyed and array JSON incrementally", () => {
+    expect(extractCompletedEntries('{"lines": {"1": "안녕')).toEqual([]);
+    expect(extractCompletedEntries('{"lines": {"1": "안녕", "2": "세\\"계", "3": nu')).toEqual([
+      { index: 0, text: "안녕" },
+      { index: 1, text: '세"계' },
+    ]);
+    expect(extractCompletedEntries('{"lines": {"1": "안녕", "2": null, "3": "끝"}}')).toEqual([
+      { index: 0, text: "안녕" },
+      { index: 1, text: null },
+      { index: 2, text: "끝" },
+    ]);
+    expect(extractCompletedEntries('```json\n{"lines": {"1": "a", "3": "c"}}\n```')).toEqual([
+      { index: 0, text: "a" },
+      { index: 2, text: "c" },
+    ]);
+    // Legacy array fallback still streams cleanly
+    expect(extractCompletedEntries('{"lines": ["안녕", null, "끝"]}')).toEqual([
+      { index: 0, text: "안녕" },
+      { index: 1, text: null },
+      { index: 2, text: "끝" },
+    ]);
   });
 
-  test("matchesTargetScript catches Chinese drift when Korean is requested", () => {
+  test("parseReply parses keyed maps and diagnoses exact missing or extra lines", () => {
+    const sent = ["Line one", "Line two", "Line three"];
+    expect(parseReply('{"lines": {"1": "하나", "2": null, "3": "셋"}}', sent)).toEqual({
+      ok: true,
+      lines: ["하나", null, "셋"],
+    });
+    // Top-level keyed map without "lines" wrapper
+    expect(parseReply('{"1": "하나", "2": "둘", "3": "셋"}', sent)).toEqual({
+      ok: true,
+      lines: ["하나", "둘", "셋"],
+    });
+    // Legacy array of exact length still accepted
+    expect(parseReply('{"lines": ["하나", "둘", "셋"]}', sent)).toEqual({
+      ok: true,
+      lines: ["하나", "둘", "셋"],
+    });
+
+    // Missing middle line names the exact line and its source text
+    const missingMid = parseReply('{"lines": {"1": "하나", "3": "셋"}}', sent);
+    expect(missingMid.ok).toBe(false);
+    if (!missingMid.ok) {
+      expect(missingMid.reason).toContain("missing line(s) 2");
+      expect(missingMid.detail).toContain("[2] Line two");
+    }
+
+    // Missing tail line warns about possible earlier shift
+    const missingTail = parseReply('{"lines": {"1": "하나", "2": "둘"}}', sent);
+    expect(missingTail.ok).toBe(false);
+    if (!missingTail.ok) {
+      expect(missingTail.reason).toContain("missing line(s) 3");
+      expect(missingTail.detail).toContain("[3] Line three");
+      expect(missingTail.detail).toContain("shifting");
+    }
+
+    // Unexpected key is reported
+    const extraKey = parseReply('{"lines": {"1": "하나", "2": "둘", "3": "셋", "4": "넷"}}', sent);
+    expect(extraKey.ok).toBe(false);
+    if (!extraKey.ok) {
+      expect(extraKey.reason).toContain('unexpected key(s) "4"');
+    }
+  });
+
+  test("matchesTargetScript and diagnoseTargetScript catch whole-song and per-line script drift", () => {
     expect(matchesTargetScript("ko", ["只记得你一人", "云影流向远方"])).toBe(false);
     expect(matchesTargetScript("ko", ["너만을 기억해", "구름 그림자가 흘러가"])).toBe(true);
     expect(matchesTargetScript("ko", [null, null])).toBe(true);
     expect(matchesTargetScript("en", ["Only remembering you", "Cloud shadows drift"])).toBe(true);
     expect(matchesTargetScript("en", ["只记得你一人"])).toBe(false);
+
+    const wholeDrift = diagnoseTargetScript("ko", "Korean", ["只记得你一人", "云影流向远方"], ["a", "b"]);
+    expect(wholeDrift?.reason).toContain("Han (Chinese/kanji)");
+    expect(wholeDrift?.detail).toContain("Korean");
+
+    const singleLineDrift = diagnoseTargetScript(
+      "ko",
+      "Korean",
+      ["너만을 기억해", "何もかも捨ててしまえ", "구름 그림자가 흘러가"],
+      ["a", "b", "c"],
+    );
+    expect(singleLineDrift?.reason).toContain("line(s) 2");
+    expect(singleLineDrift?.detail).toContain('[2] "b" -> "何もかも捨ててしまえ"');
+
+    // Latin proper nouns/loanwords in Korean are allowed
+    expect(
+      diagnoseTargetScript(
+        "ko",
+        "Korean",
+        ["너만을 기억해 언제까지나", "OK Matasaburo", "바람이 불어오는 날에"],
+        ["a", "b", "c"],
+      ),
+    ).toBeUndefined();
   });
 
   test("shutdown answers and exits", async () => {

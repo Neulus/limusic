@@ -39,11 +39,24 @@ export interface TranslateResult {
   usage: { input: number; output: number; cost: number };
 }
 
+export interface ExtractedEntry {
+  /** 0-based index into `sent`. */
+  index: number;
+  text: string | null;
+}
+
+export type ParseReplyResult =
+  | { ok: true; lines: (string | null)[] }
+  | { ok: false; reason: string; detail: string };
+
 /** Prompt line format: `[n] text`, 1-based over the lines actually sent. */
 export const NUMBERED_LINE = /^\[(\d+)\] ?(.*)$/;
 
 /** Lines with no letters at all (blank, ♪, punctuation, numbers) are never sent. */
 const HAS_LETTER = /\p{L}/u;
+
+/** Maximum number of model turns (initial attempt + multiturn correction retries). */
+const MAX_ATTEMPTS = 3;
 
 const NATIVE_NAMES: Record<string, string> = {
   ko: "한국어",
@@ -81,15 +94,15 @@ export function systemPrompt(targetName: string, targetCode: string): string {
     `You are an expert literary translator of song lyrics into ${target}.`,
     "",
     "Rules:",
-    "- Translate every numbered input line into exactly one output entry, in the same order. Never merge, split, skip or reorder lines, even when a sentence continues across lines.",
+    "- Translate every numbered input line into exactly one output entry, keeping its exact line number. Never merge, split, skip or reorder lines, even when a sentence continues across lines.",
     `- Write EVERY translated entry strictly in ${target}. Never reply in another language, and never leave untranslated source-script characters (for example, when translating into Korean, write natural Hangul and never Chinese/Hanzi or Japanese kanji).`,
     "- Be faithful to the meaning, tone, register and imagery. Render idioms, slang and wordplay naturally rather than word for word. Prefer phrasing that flows and could be sung, but never trade accuracy for rhyme or rhythm.",
     `- Keep proper nouns, names, brand names and titles as written, or use their established ${targetName} form.`,
     "- Use the whole song as context to resolve ambiguity and pronouns; translate repeated lines consistently.",
     `- Use null for a line that needs no translation: pure vocables or sounds (oh, ooh, la la la, na na, yeah yeah, hey), or a line already entirely in ${targetName}. In a line that mixes languages, translate the parts that are not ${targetName}.`,
-    "- Output only the translation itself: no line numbers, notes, romanization, explanations or surrounding quotation marks.",
+    "- Output only the translation itself in each value: no line numbers, notes, romanization, explanations or surrounding quotation marks.",
     "",
-    'Reply with a single JSON object and nothing else (no markdown fences): {"lines": [ ... ]}. The array must have exactly one entry per input line; entry i is the translation of line [i] as a string, or null.',
+    'Reply with a single JSON object and nothing else (no markdown fences): {"lines": {"1": "...", "2": null, ...}}. Include every line number "1" through "N" as a string key in order; each value is the translation of line [i] as a string, or null.',
   ].join("\n");
 }
 
@@ -98,6 +111,8 @@ export function userPrompt(request: TranslateRequest, sent: readonly string[]): 
     .filter(Boolean)
     .join(" ");
   const target = targetLabel(request.targetName, request.targetCode);
+  const example =
+    sent.length === 1 ? '{"lines": {"1": ...}}' : `{"lines": {"1": ..., ..., "${sent.length}": ...}}`;
   return [
     `Song: ${song || "(unknown)"}`,
     `Target language: ${request.targetName} (${request.targetCode})`,
@@ -105,7 +120,7 @@ export function userPrompt(request: TranslateRequest, sent: readonly string[]): 
     "",
     ...sent.map((line, index) => `[${index + 1}] ${line}`),
     "",
-    `Reply with {"lines": [...]} containing exactly ${sent.length} entries, translated strictly into ${target}.`,
+    `Reply with ${example} containing every key from "1" to "${sent.length}" (exactly ${sent.length} entries), translated strictly into ${target}.`,
   ].join("\n");
 }
 
@@ -117,120 +132,256 @@ function cleanEntry(entry: string | null, source: string): string | null {
   return translation.length === 0 || normalize(translation) === normalize(source) ? null : translation;
 }
 
+/** Reads a JSON string literal starting at `body[pos] === '"'`; returns parsed value and next position, or undefined if incomplete/invalid. */
+function readJsonString(body: string, pos: number): { value: string; next: number } | undefined {
+  const len = body.length;
+  if (pos >= len || body[pos] !== '"') return undefined;
+  const start = pos;
+  pos++;
+  let closed = false;
+  while (pos < len) {
+    const c = body[pos]!;
+    if (c === "\\") {
+      pos += 2;
+      continue;
+    }
+    if (c === '"') {
+      pos++;
+      closed = true;
+      break;
+    }
+    pos++;
+  }
+  if (!closed) return undefined;
+  try {
+    const parsed = JSON.parse(body.slice(start, pos));
+    if (typeof parsed !== "string") return undefined;
+    return { value: parsed, next: pos };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reads a completed `string | null` JSON value at `pos`. */
+function readJsonStringOrNull(
+  body: string,
+  pos: number,
+  closingChar: "]" | "}",
+): { value: string | null; next: number } | undefined {
+  const len = body.length;
+  if (pos >= len) return undefined;
+  if (body[pos] === '"') {
+    return readJsonString(body, pos);
+  }
+  if (body.startsWith("null", pos)) {
+    const after = pos + 4;
+    if (after >= len) return undefined;
+    const nextChar = body[after]!;
+    if (nextChar !== "," && nextChar !== closingChar && !/\s/.test(nextChar)) return undefined;
+    return { value: null, next: after };
+  }
+  return undefined;
+}
+
+function parseLineKey(key: string): number | undefined {
+  const match = /^\[?(\d+)\]?$/.exec(key.trim());
+  if (!match) return undefined;
+  const n = Number(match[1]);
+  return Number.isSafeInteger(n) && n >= 1 ? n : undefined;
+}
+
 /**
- * Incrementally extracts already-completed `string | null` entries from a streaming
- * `{"lines": [...]}` (or `[...]`) JSON response. Incomplete trailing entries are ignored
- * until their closing quote/delimiter arrives.
+ * Incrementally extracts already-completed `{ index, text }` entries from a streaming
+ * keyed JSON response (`{"lines": {"1": "...", "2": null}}` or `{"1": "..."}`) as well as
+ * legacy array responses (`{"lines": [...]}` or `[...]`). Incomplete trailing entries are
+ * ignored until their closing quote/delimiter arrives.
  */
-export function extractCompletedEntries(text: string): (string | null)[] {
+export function extractCompletedEntries(text: string): ExtractedEntry[] {
   const body = text.replace(/^\s*```[a-z]*\s*/i, "");
+  const linesObj = /"lines"\s*:\s*\{/.exec(body);
+  const linesArr = /"lines"\s*:\s*\[/.exec(body);
+
+  let mode: "object" | "array" | undefined;
   let pos = -1;
-  const linesKey = /"lines"\s*:\s*\[/.exec(body);
-  if (linesKey) {
-    pos = linesKey.index + linesKey[0].length;
+  if (linesObj && (!linesArr || linesObj.index < linesArr.index)) {
+    mode = "object";
+    pos = linesObj.index + linesObj[0].length;
+  } else if (linesArr) {
+    mode = "array";
+    pos = linesArr.index + linesArr[0].length;
   } else {
     const trimmed = body.trimStart();
     if (trimmed.startsWith("[")) {
+      mode = "array";
       pos = body.indexOf("[") + 1;
+    } else if (trimmed.startsWith("{")) {
+      // Top-level keyed object like {"1": "..."} (only if first key is numeric, not "lines").
+      const openIdx = body.indexOf("{");
+      const firstKey = /^\s*"([^"]+)"\s*:/.exec(body.slice(openIdx + 1));
+      if (firstKey && parseLineKey(firstKey[1]!) !== undefined) {
+        mode = "object";
+        pos = openIdx + 1;
+      }
     }
   }
-  if (pos === -1) return [];
+  if (!mode || pos === -1) return [];
 
-  const out: (string | null)[] = [];
+  const out: ExtractedEntry[] = [];
   const len = body.length;
+
+  if (mode === "array") {
+    let idx = 0;
+    while (pos < len) {
+      while (pos < len && /[\s,]/.test(body[pos]!)) pos++;
+      if (pos >= len || body[pos] === "]") break;
+      const val = readJsonStringOrNull(body, pos, "]");
+      if (!val) break;
+      out.push({ index: idx++, text: val.value });
+      pos = val.next;
+    }
+    return out;
+  }
+
   while (pos < len) {
     while (pos < len && /[\s,]/.test(body[pos]!)) pos++;
-    if (pos >= len) break;
-    const ch = body[pos]!;
-    if (ch === "]") break;
-    if (ch === '"') {
-      const start = pos;
-      pos++;
-      let closed = false;
-      while (pos < len) {
-        const c = body[pos]!;
-        if (c === "\\") {
-          pos += 2;
-          continue;
-        }
-        if (c === '"') {
-          pos++;
-          closed = true;
-          break;
-        }
-        pos++;
-      }
-      if (!closed) break;
-      try {
-        const parsed = JSON.parse(body.slice(start, pos));
-        if (typeof parsed !== "string") break;
-        out.push(parsed);
-      } catch {
-        break;
-      }
-    } else if (body.startsWith("null", pos)) {
-      const after = pos + 4;
-      if (after >= len || !/[\s,\]]/.test(body[after]!)) break;
-      out.push(null);
-      pos = after;
-    } else {
-      break;
+    if (pos >= len || body[pos] === "}") break;
+    const keyToken = readJsonString(body, pos);
+    if (!keyToken) break;
+    pos = keyToken.next;
+    while (pos < len && /\s/.test(body[pos]!)) pos++;
+    if (pos >= len || body[pos] !== ":") break;
+    pos++;
+    while (pos < len && /\s/.test(body[pos]!)) pos++;
+    const val = readJsonStringOrNull(body, pos, "}");
+    if (!val) break;
+    pos = val.next;
+    const lineNum = parseLineKey(keyToken.value);
+    if (lineNum !== undefined) {
+      out.push({ index: lineNum - 1, text: val.value });
     }
   }
   return out;
 }
 
+interface ScriptCounts {
+  letters: number;
+  latin: number;
+  hangul: number;
+  kana: number;
+  han: number;
+  cyrillic: number;
+  greek: number;
+  arabic: number;
+  hebrew: number;
+  thai: number;
+  devanagari: number;
+  bengali: number;
+  tamil: number;
+  telugu: number;
+  malayalam: number;
+}
+
+function countScripts(text: string): ScriptCounts {
+  const c: ScriptCounts = {
+    letters: 0,
+    latin: 0,
+    hangul: 0,
+    kana: 0,
+    han: 0,
+    cyrillic: 0,
+    greek: 0,
+    arabic: 0,
+    hebrew: 0,
+    thai: 0,
+    devanagari: 0,
+    bengali: 0,
+    tamil: 0,
+    telugu: 0,
+    malayalam: 0,
+  };
+  for (const ch of text) {
+    if (!HAS_LETTER.test(ch)) continue;
+    const cp = ch.codePointAt(0)!;
+    c.letters++;
+    if ((cp >= 0x0041 && cp <= 0x024f) || (cp >= 0x1e00 && cp <= 0x1eff)) c.latin++;
+    else if (
+      (cp >= 0x1100 && cp <= 0x11ff) ||
+      (cp >= 0x3130 && cp <= 0x318f) ||
+      (cp >= 0xa960 && cp <= 0xa97f) ||
+      (cp >= 0xac00 && cp <= 0xd7af)
+    )
+      c.hangul++;
+    else if (
+      (cp >= 0x3040 && cp <= 0x30ff) ||
+      (cp >= 0x31f0 && cp <= 0x31ff) ||
+      (cp >= 0xff66 && cp <= 0xff9d)
+    )
+      c.kana++;
+    else if (
+      (cp >= 0x3400 && cp <= 0x4dbf) ||
+      (cp >= 0x4e00 && cp <= 0x9fff) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0x20000 && cp <= 0x2fa1f)
+    )
+      c.han++;
+    else if (cp >= 0x0400 && cp <= 0x052f) c.cyrillic++;
+    else if ((cp >= 0x0370 && cp <= 0x03ff) || (cp >= 0x1f00 && cp <= 0x1fff)) c.greek++;
+    else if (
+      (cp >= 0x0600 && cp <= 0x06ff) ||
+      (cp >= 0x0750 && cp <= 0x077f) ||
+      (cp >= 0xfb50 && cp <= 0xfdff) ||
+      (cp >= 0xfe70 && cp <= 0xfeff)
+    )
+      c.arabic++;
+    else if (cp >= 0x0590 && cp <= 0x05ff) c.hebrew++;
+    else if (cp >= 0x0e00 && cp <= 0x0e7f) c.thai++;
+    else if (cp >= 0x0900 && cp <= 0x097f) c.devanagari++;
+    else if (cp >= 0x0980 && cp <= 0x09ff) c.bengali++;
+    else if (cp >= 0x0b80 && cp <= 0x0bff) c.tamil++;
+    else if (cp >= 0x0c00 && cp <= 0x0c7f) c.telugu++;
+    else if (cp >= 0x0d00 && cp <= 0x0d7f) c.malayalam++;
+  }
+  return c;
+}
+
+function dominantScriptName(c: ScriptCounts): string {
+  const candidates: [string, number][] = [
+    ["Latin", c.latin],
+    ["Hangul (Korean)", c.hangul],
+    ["Kana (Japanese)", c.kana],
+    ["Han (Chinese/kanji)", c.han],
+    ["Cyrillic", c.cyrillic],
+    ["Greek", c.greek],
+    ["Arabic", c.arabic],
+    ["Hebrew", c.hebrew],
+    ["Thai", c.thai],
+    ["Devanagari", c.devanagari],
+    ["Bengali", c.bengali],
+    ["Tamil", c.tamil],
+    ["Telugu", c.telugu],
+    ["Malayalam", c.malayalam],
+  ];
+  if (c.kana > 0 && c.kana + c.han > c.latin && c.kana + c.han > c.hangul) {
+    return "Japanese (Kana/Kanji)";
+  }
+  candidates.sort((a, b) => b[1] - a[1]);
+  return candidates[0] && candidates[0][1] > 0 ? candidates[0][0] : "unknown script";
+}
+
 /** Quick script check to catch language drift (e.g. model outputting Chinese for Korean). */
 export function matchesTargetScript(targetCode: string, lines: readonly (string | null)[]): boolean {
   const joined = lines.filter((l): l is string => l !== null).join(" ");
-  let letters = 0;
-  let latin = 0;
-  let hangul = 0;
-  let kana = 0;
-  let han = 0;
-  let cyrillic = 0;
-  let greek = 0;
-  let arabic = 0;
-  let hebrew = 0;
-  let thai = 0;
-  let devanagari = 0;
-  let bengali = 0;
-  let tamil = 0;
-  let telugu = 0;
-  let malayalam = 0;
-
-  for (const ch of joined) {
-    if (!HAS_LETTER.test(ch)) continue;
-    const cp = ch.codePointAt(0)!;
-    letters++;
-    if ((cp >= 0x0041 && cp <= 0x024f) || (cp >= 0x1e00 && cp <= 0x1eff)) latin++;
-    else if ((cp >= 0x1100 && cp <= 0x11ff) || (cp >= 0x3130 && cp <= 0x318f) || (cp >= 0xa960 && cp <= 0xa97f) || (cp >= 0xac00 && cp <= 0xd7af))
-      hangul++;
-    else if ((cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x31f0 && cp <= 0x31ff) || (cp >= 0xff66 && cp <= 0xff9d)) kana++;
-    else if ((cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0x20000 && cp <= 0x2fa1f))
-      han++;
-    else if (cp >= 0x0400 && cp <= 0x052f) cyrillic++;
-    else if ((cp >= 0x0370 && cp <= 0x03ff) || (cp >= 0x1f00 && cp <= 0x1fff)) greek++;
-    else if ((cp >= 0x0600 && cp <= 0x06ff) || (cp >= 0x0750 && cp <= 0x077f) || (cp >= 0xfb50 && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfeff))
-      arabic++;
-    else if (cp >= 0x0590 && cp <= 0x05ff) hebrew++;
-    else if (cp >= 0x0e00 && cp <= 0x0e7f) thai++;
-    else if (cp >= 0x0900 && cp <= 0x097f) devanagari++;
-    else if (cp >= 0x0980 && cp <= 0x09ff) bengali++;
-    else if (cp >= 0x0b80 && cp <= 0x0bff) tamil++;
-    else if (cp >= 0x0c00 && cp <= 0x0c7f) telugu++;
-    else if (cp >= 0x0d00 && cp <= 0x0d7f) malayalam++;
-  }
-  if (letters === 0) return true;
-  const most = (n: number) => n * 2 > letters;
+  const c = countScripts(joined);
+  if (c.letters === 0) return true;
+  const most = (n: number) => n * 2 > c.letters;
   const lang = targetCode.split("-")[0] ?? targetCode;
   switch (lang) {
     case "ko":
-      return most(hangul) && (han + kana) * 4 < letters;
+      return most(c.hangul) && (c.han + c.kana) * 4 < c.letters;
     case "ja":
-      return kana > 0 && (kana + han) * 2 > letters && hangul === 0;
+      return c.kana > 0 && (c.kana + c.han) * 2 > c.letters && c.hangul === 0;
     case "zh":
-      return most(han) && kana === 0 && hangul === 0;
+      return most(c.han) && c.kana === 0 && c.hangul === 0;
     case "ru":
     case "uk":
     case "bg":
@@ -238,73 +389,274 @@ export function matchesTargetScript(targetCode: string, lines: readonly (string 
     case "mk":
     case "be":
     case "kk":
-      return most(cyrillic);
+      return most(c.cyrillic);
     case "el":
-      return most(greek);
+      return most(c.greek);
     case "ar":
     case "fa":
     case "ur":
-      return most(arabic);
+      return most(c.arabic);
     case "he":
     case "iw":
     case "yi":
-      return most(hebrew);
+      return most(c.hebrew);
     case "th":
-      return most(thai);
+      return most(c.thai);
     case "hi":
     case "mr":
     case "ne":
-      return most(devanagari);
+      return most(c.devanagari);
     case "bn":
-      return most(bengali);
+      return most(c.bengali);
     case "ta":
-      return most(tamil);
+      return most(c.tamil);
     case "te":
-      return most(telugu);
+      return most(c.telugu);
     case "ml":
-      return most(malayalam);
+      return most(c.malayalam);
     default:
-      return most(latin);
+      return most(c.latin);
   }
 }
 
 /**
- * Parses and validates the model reply. Returns the aligned translations or a
- * human-readable reason the reply is unusable (fed back to the model on retry).
+ * Checks whether an individual translated line obviously leaked a foreign script
+ * (for example, untranslated Hanzi/Kanji/Kana in a Korean translation, or non-Latin
+ * text in an English translation). Latin loanwords/proper nouns are allowed in
+ * non-Latin target languages.
  */
-export function parseReply(text: string, sent: readonly string[]): { ok: true; lines: (string | null)[] } | { ok: false; reason: string } {
+function lineHasWrongScript(targetCode: string, line: string): boolean {
+  const c = countScripts(line);
+  if (c.letters === 0) return false;
+  const lang = targetCode.split("-")[0] ?? targetCode;
+  const nonLatinForeign = (allowed: number) => c.letters - c.latin - allowed;
+  switch (lang) {
+    case "ko":
+      return c.han + c.kana > 0 && (c.hangul === 0 || (c.han + c.kana) * 2 >= c.letters);
+    case "ja":
+      return c.hangul > 0 || (c.kana + c.han === 0 && nonLatinForeign(0) > 0);
+    case "zh":
+      return c.kana > 0 || c.hangul > 0 || (c.han === 0 && nonLatinForeign(0) > 0);
+    case "ru":
+    case "uk":
+    case "bg":
+    case "sr":
+    case "mk":
+    case "be":
+    case "kk":
+      return c.cyrillic === 0 && nonLatinForeign(0) > 0;
+    case "el":
+      return c.greek === 0 && nonLatinForeign(0) > 0;
+    case "ar":
+    case "fa":
+    case "ur":
+      return c.arabic === 0 && nonLatinForeign(0) > 0;
+    case "he":
+    case "iw":
+    case "yi":
+      return c.hebrew === 0 && nonLatinForeign(0) > 0;
+    case "th":
+      return c.thai === 0 && nonLatinForeign(0) > 0;
+    case "hi":
+    case "mr":
+    case "ne":
+      return c.devanagari === 0 && nonLatinForeign(0) > 0;
+    case "bn":
+      return c.bengali === 0 && nonLatinForeign(0) > 0;
+    case "ta":
+      return c.tamil === 0 && nonLatinForeign(0) > 0;
+    case "te":
+      return c.telugu === 0 && nonLatinForeign(0) > 0;
+    case "ml":
+      return c.malayalam === 0 && nonLatinForeign(0) > 0;
+    default:
+      return c.latin === 0 && c.letters > 0;
+  }
+}
+
+export function diagnoseTargetScript(
+  targetCode: string,
+  targetName: string,
+  lines: readonly (string | null)[],
+  sent: readonly string[],
+): { reason: string; detail: string } | undefined {
+  const target = targetLabel(targetName, targetCode);
+  const nonNullCount = lines.filter((l): l is string => l !== null).length;
+  const badLines: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const text = lines[i];
+    if (typeof text === "string" && lineHasWrongScript(targetCode, text)) {
+      badLines.push(i);
+    }
+  }
+
+  // If the whole reply drifted to another script (not just a subset of lines), report the whole-song mismatch first.
+  if (!matchesTargetScript(targetCode, lines) && (badLines.length === 0 || badLines.length * 2 >= nonNullCount)) {
+    const joined = lines.filter((l): l is string => l !== null).join(" ");
+    const detected = dominantScriptName(countScripts(joined));
+    const samples: string[] = [];
+    for (let i = 0; i < lines.length && samples.length < 3; i++) {
+      if (lines[i] !== null) {
+        samples.push(`[${i + 1}] "${sent[i]}" -> "${lines[i]}"`);
+      }
+    }
+    const sampleText = samples.length > 0 ? ` Examples:\n${samples.join("\n")}` : "";
+    return {
+      reason: `the translations were written in the wrong language (${detected}) instead of ${target}`,
+      detail: `Your translations were written in the wrong language/script (detected ${detected} instead of ${target}).${sampleText}\nTranslate EVERY line strictly into ${target}.`,
+    };
+  }
+
+  if (badLines.length > 0) {
+    const listed = badLines.slice(0, 10).map((i) => `[${i + 1}] "${sent[i]}" -> "${lines[i]}"`);
+    const extra = badLines.length > 10 ? `\n... and ${badLines.length - 10} more` : "";
+    const nums = badLines
+      .slice(0, 10)
+      .map((i) => i + 1)
+      .join(", ");
+    return {
+      reason: `line(s) ${nums}${badLines.length > 10 ? "…" : ""} were not written in ${target}`,
+      detail: `These line(s) contain untranslated or wrong-script characters instead of ${target}:\n${listed.join("\n")}${extra}\nTranslate them strictly into ${target} (or use null if pure vocables).`,
+    };
+  }
+  return undefined;
+}
+
+function formatMissingLines(missing: readonly number[], sent: readonly string[]): string {
+  const shown = missing.slice(0, 15).map((n) => `[${n}] ${sent[n - 1]}`);
+  const extra = missing.length > 15 ? `\n... and ${missing.length - 15} more` : "";
+  return `${shown.join("\n")}${extra}`;
+}
+
+/**
+ * Parses and validates the model reply. Supports the primary keyed object format
+ * `{"lines": {"1": "...", "2": null, ...}}` (or top-level `{"1": "..."}`) as well as
+ * legacy arrays `{"lines": [...]}` / `[...]`. Returns aligned translations or a specific
+ * diagnostic reason + retry guidance fed back to the model on multiturn retry.
+ */
+export function parseReply(text: string, sent: readonly string[]): ParseReplyResult {
   const body = text.replace(/^\s*```[a-z]*\s*/i, "").replace(/\s*```\s*$/, "");
   const start = body.search(/[[{]/);
   const end = Math.max(body.lastIndexOf("}"), body.lastIndexOf("]"));
-  if (start === -1 || end < start) return { ok: false, reason: "the reply did not contain a JSON object" };
+  if (start === -1 || end < start) {
+    const reason = "the reply did not contain a JSON object";
+    return { ok: false, reason, detail: "Your reply did not contain a JSON object." };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.slice(start, end + 1));
   } catch (error) {
-    return { ok: false, reason: `the reply was not valid JSON (${(error as Error).message})` };
+    const reason = `the reply was not valid JSON (${(error as Error).message})`;
+    return { ok: false, reason, detail: `Your reply was not valid JSON: ${(error as Error).message}.` };
   }
-  const entries = Array.isArray(parsed)
-    ? parsed
-    : typeof parsed === "object" && parsed !== null && "lines" in parsed
-      ? parsed.lines
-      : undefined;
-  if (!Array.isArray(entries)) return { ok: false, reason: 'the JSON object had no "lines" array' };
-  if (entries.length !== sent.length) {
-    return {
-      ok: false,
-      reason: `"lines" had ${entries.length} entries but there are exactly ${sent.length} input lines`,
-    };
+
+  let container: unknown;
+  if (Array.isArray(parsed)) {
+    container = parsed;
+  } else if (typeof parsed === "object" && parsed !== null) {
+    const record = parsed as Record<string, unknown>;
+    if ("lines" in record) {
+      container = record.lines;
+    } else if (Object.keys(record).some((k) => parseLineKey(k) !== undefined)) {
+      container = record;
+    }
   }
-  const lines: (string | null)[] = [];
-  for (const [index, entry] of entries.entries()) {
-    if (entry === null) {
-      lines.push(null);
+
+  if (Array.isArray(container)) {
+    if (container.length !== sent.length) {
+      const reason = `"lines" had ${container.length} entries but there are exactly ${sent.length} input lines`;
+      const detail = `You returned an unnumbered array with ${container.length} entries, but there are exactly ${sent.length} input lines. Use the numbered object format {"lines": {"1": ..., ..., "${sent.length}": ...}} with every key from "1" to "${sent.length}" so no line is skipped or merged.`;
+      return { ok: false, reason, detail };
+    }
+    const lines: (string | null)[] = [];
+    for (const [index, entry] of container.entries()) {
+      if (entry === null) {
+        lines.push(null);
+        continue;
+      }
+      if (typeof entry !== "string") {
+        const reason = `line [${index + 1}] is ${typeof entry}; every entry must be a string or null`;
+        return { ok: false, reason, detail: `Line [${index + 1}] has type ${typeof entry}; every value must be a string or null.` };
+      }
+      lines.push(cleanEntry(entry, sent[index]!));
+    }
+    return { ok: true, lines };
+  }
+
+  if (typeof container !== "object" || container === null) {
+    const reason = 'the JSON object had no "lines" map';
+    return { ok: false, reason, detail: 'Your JSON object had no "lines" object.' };
+  }
+
+  const record = container as Record<string, unknown>;
+  const byNumber = new Map<number, string | null>();
+  const unexpectedKeys: string[] = [];
+  const badTypes: { line: number; got: string }[] = [];
+
+  for (const [rawKey, value] of Object.entries(record)) {
+    const num = parseLineKey(rawKey);
+    if (num === undefined || num > sent.length) {
+      unexpectedKeys.push(rawKey);
       continue;
     }
-    if (typeof entry !== "string") {
-      return { ok: false, reason: `entry ${index + 1} is ${typeof entry}; every entry must be a string or null` };
+    if (value !== null && typeof value !== "string") {
+      badTypes.push({ line: num, got: typeof value });
+      continue;
     }
-    lines.push(cleanEntry(entry, sent[index]!));
+    byNumber.set(num, value);
+  }
+
+  if (badTypes.length > 0) {
+    const first = badTypes[0]!;
+    const reason = `line [${first.line}] is ${first.got}; every value must be a string or null`;
+    const list = badTypes.slice(0, 10).map((b) => `[${b.line}] (${b.got})`).join(", ");
+    return {
+      ok: false,
+      reason,
+      detail: `Invalid value type at line(s) ${list}; every value must be a string or null.`,
+    };
+  }
+
+  const missing: number[] = [];
+  for (let n = 1; n <= sent.length; n++) {
+    if (!byNumber.has(n)) missing.push(n);
+  }
+
+  if (missing.length > 0 || unexpectedKeys.length > 0) {
+    const reasonParts: string[] = [];
+    const detailParts: string[] = [];
+
+    if (missing.length > 0) {
+      const nums = missing.slice(0, 10).join(", ");
+      reasonParts.push(
+        `missing line(s) ${nums}${missing.length > 10 ? "…" : ""} (got ${byNumber.size} of ${sent.length} entries)`,
+      );
+      detailParts.push(`Missing line(s) (${missing.length} of ${sent.length}):\n${formatMissingLines(missing, sent)}`);
+      const onlyTailMissing = missing.every((n) => n > sent.length - missing.length);
+      if (onlyTailMissing && byNumber.size > 0) {
+        const range = missing.length === 1 ? `"${missing[0]}"` : `"${missing[0]}"–"${sent.length}"`;
+        detailParts.push(
+          `Note: the missing key(s) are at the end (${range}). Check from line [1] through [${sent.length}] whether an earlier line was skipped or merged, shifting later line numbers up.`,
+        );
+      }
+    }
+
+    if (unexpectedKeys.length > 0) {
+      const keys = unexpectedKeys.slice(0, 10).map((k) => JSON.stringify(k)).join(", ");
+      reasonParts.push(`unexpected key(s) ${keys}`);
+      detailParts.push(`Unexpected key(s): ${keys} (valid keys are "1" through "${sent.length}").`);
+    }
+
+    return {
+      ok: false,
+      reason: reasonParts.join("; "),
+      detail: detailParts.join("\n\n"),
+    };
+  }
+
+  const lines: (string | null)[] = [];
+  for (let i = 0; i < sent.length; i++) {
+    lines.push(cleanEntry(byNumber.get(i + 1) ?? null, sent[i]!));
   }
   return { ok: true, lines };
 }
@@ -371,15 +723,17 @@ export async function translate(models: Models, model: Model<Api>, request: Tran
   };
   const reasoning = resolveReasoning(model, request.reasoningEffort);
   const offset = request.offset ?? 0;
+  const target = targetLabel(request.targetName, request.targetCode);
   let lastReason = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
+
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (attempt > 0) {
       request.onProgress?.({ reset: true });
     }
     let status: number | undefined;
     let reply: AssistantMessage | undefined;
     let streamedText = "";
-    let emitted = 0;
+    const emitted = new Set<number>();
     try {
       const stream = models.streamSimple(model, context, {
         reasoning,
@@ -393,16 +747,16 @@ export async function translate(models: Models, model: Model<Api>, request: Tran
           streamedText += event.delta;
           if (request.onProgress) {
             const entries = extractCompletedEntries(streamedText);
-            const limit = Math.min(entries.length, sent.length);
-            if (limit > emitted) {
-              const updates: StreamLineUpdate[] = [];
-              for (let i = emitted; i < limit; i++) {
-                updates.push({
-                  index: offset + sentIndexes[i]!,
-                  text: cleanEntry(entries[i]!, sent[i]!),
-                });
-              }
-              emitted = limit;
+            const updates: StreamLineUpdate[] = [];
+            for (const entry of entries) {
+              if (entry.index < 0 || entry.index >= sent.length || emitted.has(entry.index)) continue;
+              emitted.add(entry.index);
+              updates.push({
+                index: offset + sentIndexes[entry.index]!,
+                text: cleanEntry(entry.text, sent[entry.index]!),
+              });
+            }
+            if (updates.length > 0) {
               request.onProgress({ updates });
             }
           }
@@ -425,26 +779,46 @@ export async function translate(models: Models, model: Model<Api>, request: Tran
     if (reply.stopReason === "error" || reply.stopReason === "aborted") throw failure(reply, status);
 
     const text = reply.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
-    let parsed =
+    let parsed: ParseReplyResult =
       reply.stopReason === "length"
-        ? ({ ok: false, reason: "the reply was cut off before the JSON was complete" } as const)
+        ? {
+            ok: false,
+            reason: "the reply was cut off before the JSON was complete",
+            detail:
+              "Your previous reply was cut off before the JSON was complete. Reply with compact single-line JSON and no extra whitespace or commentary.",
+          }
         : parseReply(text, sent);
-    if (parsed.ok && model.provider !== "faux" && !matchesTargetScript(request.targetCode, parsed.lines)) {
-      parsed = {
-        ok: false,
-        reason: `the translations were written in the wrong language instead of ${targetLabel(request.targetName, request.targetCode)}`,
-      };
+
+    if (parsed.ok && model.provider !== "faux") {
+      const scriptIssue = diagnoseTargetScript(request.targetCode, request.targetName, parsed.lines, sent);
+      if (scriptIssue) {
+        parsed = { ok: false, reason: scriptIssue.reason, detail: scriptIssue.detail };
+      }
     }
+
     if (parsed.ok) {
       parsed.lines.forEach((line, index) => {
         output[sentIndexes[index]!] = line;
       });
       return { lines: output, usage };
     }
+
     lastReason = parsed.reason;
+    const preview = text.length > 400 ? `${text.slice(0, 400)}…` : text;
+    console.error(
+      `[limusic-ai] translate attempt ${attempt + 1}/${MAX_ATTEMPTS} failed (${model.provider}/${model.id}): ${parsed.reason} | raw=${JSON.stringify(preview)}`,
+    );
+
+    const example =
+      sent.length === 1 ? '{"lines": {"1": ...}}' : `{"lines": {"1": ..., ..., "${sent.length}": ...}}`;
     context.messages.push(reply, {
       role: "user",
-      content: `Your reply is unusable: ${parsed.reason}. Reply again with only the JSON object {"lines": [...]} containing exactly ${sent.length} entries (string or null), one per numbered input line in order, translated strictly into ${targetLabel(request.targetName, request.targetCode)}.`,
+      content: [
+        `Your previous reply is unusable:`,
+        parsed.detail,
+        "",
+        `Fix the issue and reply again with ONLY the complete corrected JSON object ${example} containing every key from "1" to "${sent.length}" (string or null), translated strictly into ${target}.`,
+      ].join("\n"),
       timestamp: Date.now(),
     });
   }
