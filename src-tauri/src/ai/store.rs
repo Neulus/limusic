@@ -8,7 +8,8 @@ use rusqlite::{params, Connection};
 pub struct Row {
     pub model: String,
     pub lines: Vec<Option<String>>,
-    /// `fresh` (made here), `shared` (from the shared cache).
+    /// `fresh` (made here), `forced` (explicitly force-translated here, overrides provider),
+    /// `shared` (from the shared cache).
     pub origin: String,
     pub created_at: i64,
 }

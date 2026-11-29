@@ -7,7 +7,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
 
 use super::config::AiConfig;
-use super::translate::{self, Ai, AiModel, AiProvider, AiTranslationState, Job};
+use super::translate::{self, Ai, AiModel, AiProvider, AiTranslationState, Job, Mode};
 use crate::state::AppState;
 
 type St<'a> = State<'a, Arc<AppState>>;
@@ -122,8 +122,9 @@ pub async fn ai_logout(ai: State<'_, Ai>, provider: String) -> Result<(), String
     Ok(())
 }
 
-/// Translates the song's lyrics now, whatever `auto` says and whatever failed before. The lyrics
-/// come the way the lyrics panel gets them (cache, else the provider list). Progress arrives on
+/// Translates the song's lyrics now, whatever `auto` says and whatever failed before. When `force`
+/// is true, bypasses local/shared caches and same-language detection, calls the configured AI model
+/// freshly, and overrides any built-in provider translation for this lyric. Progress arrives on
 /// `ai-translation`, the result as `lyrics-updated`.
 #[tauri::command]
 pub async fn ai_translate_now(
@@ -134,6 +135,7 @@ pub async fn ai_translate_now(
     artists: String,
     album: Option<String>,
     duration: Option<f64>,
+    force: Option<bool>,
 ) -> Result<(), String> {
     let cfg = AiConfig::load(&state.db);
     if !cfg.enabled {
@@ -147,12 +149,13 @@ pub async fn ai_translate_now(
         duration,
         searched: false,
     };
-    let lyrics = crate::lyrics::get_lyrics(state.inner(), req(), None)
-        .await?
+    let lyrics = crate::lyrics::get_raw_lyrics(state.inner(), req())
+        .await
         .ok_or("no_lyrics: no lyrics for this song")?;
     let lang = cfg.resolve_lang(&state.db);
     let job = Job::of(&req(), &lyrics, cfg, lang).ok_or("no_lyrics: nothing to translate")?;
-    translate::start(ai.inner(), &state.app, &state.db, job, true);
+    let mode = if force.unwrap_or(false) { Mode::Force } else { Mode::Manual };
+    translate::start(ai.inner(), &state.app, &state.db, job, mode);
     Ok(())
 }
 

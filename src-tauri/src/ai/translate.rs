@@ -241,23 +241,46 @@ pub fn pick<'a>(
     exact.or_else(|| accept_other_models.then(|| rows.iter().find(fits)).flatten())
 }
 
+/// How a translation job was triggered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Automatic background job from `merge`: respects `already_in`, caches, and failure cooldown.
+    Auto,
+    /// Manual trigger on an untranslated or failed song: bypasses failure cooldown, still checks
+    /// caches and `already_in`.
+    Manual,
+    /// Explicit force machine translate: bypasses `already_in`, local/shared caches, and failure
+    /// cooldown; calls the configured AI model freshly and saves with origin `"forced"` so it
+    /// overrides built-in provider translations.
+    Force,
+}
+
 /// Lays `translated` over the lyric's lines: where the model has a translation that isn't just the
-/// line again, and the line has none from its provider or `prefer` says the AI's wins. How many
-/// lines it set.
+/// line again, and the line has none from its provider or `prefer` says the AI's wins. When
+/// `prefer` is true, lines the model left untranslated (`None`, blank, or identical to the
+/// original) also clear any provider translation so stale provider lines aren't mixed in. Returns
+/// how many lines were set.
 pub fn apply(lines: &mut [LyricLine], translated: &[Option<String>], prefer: bool) -> usize {
     if lines.len() != translated.len() {
         return 0;
     }
     let mut set = 0;
     for (line, t) in lines.iter_mut().zip(translated) {
-        let Some(t) = t.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { continue };
-        let original = line.text.trim();
-        if original.is_empty() || t.to_lowercase() == original.to_lowercase() {
-            continue;
-        }
-        if prefer || line.translation.as_deref().map_or(true, |p| p.trim().is_empty()) {
-            line.translation = Some(t.to_owned());
-            set += 1;
+        let original = hash::norm(&line.text);
+        let clean = t.as_deref().map(str::trim).filter(|t| !t.is_empty()).filter(|t| {
+            !original.is_empty() && hash::norm(t).to_lowercase() != original.to_lowercase()
+        });
+        match clean {
+            Some(t) => {
+                if prefer || line.translation.as_deref().map_or(true, |p| p.trim().is_empty()) {
+                    line.translation = Some(t.to_owned());
+                    set += 1;
+                }
+            }
+            None if prefer => {
+                line.translation = None;
+            }
+            None => {}
         }
     }
     set
@@ -279,7 +302,10 @@ pub fn strip_foreign_translations(lines: &mut [LyricLine], target: &str) {
     for line in lines.iter_mut() {
         let drop = match line.translation.as_deref().map(str::trim) {
             None | Some("") => true,
-            Some(t) => !lang::has_letters(t) || t.to_lowercase() == line.text.trim().to_lowercase(),
+            Some(t) => {
+                !lang::has_letters(t)
+                    || hash::norm(t).to_lowercase() == hash::norm(&line.text).to_lowercase()
+            }
         };
         if drop {
             line.translation = None;
@@ -302,6 +328,11 @@ pub fn strip_foreign_translations(lines: &mut [LyricLine], target: &str) {
     }
 }
 
+/// Whether a cached row should be preferred over a provider's built-in translation.
+fn prefer_row(cfg: &AiConfig, row: &store::Row) -> bool {
+    cfg.prefer_over_provider || row.origin == "forced"
+}
+
 /// The contract's merge hook (see `mod.rs` `Hook`): strips provider translations in the wrong
 /// language, lays a cached translation over the lyrics, and starts a background translation when
 /// there is none and `auto` is on. Sync and cheap: one settings read and one indexed query.
@@ -320,24 +351,29 @@ pub fn merge_with(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics, sc
     if schedule {
         ai.remember_video(&req.video_id);
     }
-    if !cfg.enabled || !wants_translation(lyrics, cfg.prefer_over_provider) {
+    if !cfg.enabled || !wants_translation(lyrics, true) {
         return;
     }
     let (normed, hash) = hash::lyrics_hash(lyrics.lines.iter().map(|l| l.text.as_str()));
     let rows = state.db.with_conn(|c| store::rows(c, &hash, &target));
     let model = ai.known_model(&cfg);
-    let hit = pick(&rows, normed.len(), model.as_deref(), &cfg.provider, cfg.accept_other_models);
+    let accept_other = cfg.shared_read && cfg.accept_other_models;
+    let hit = pick(&rows, normed.len(), model.as_deref(), &cfg.provider, accept_other);
     if let Some(row) = hit {
-        apply(&mut lyrics.lines, &row.lines, cfg.prefer_over_provider);
-        let st = AiTranslationState {
-            model: Some(row.model.clone()),
-            origin: Some(Origin::Local),
-            ..AiTranslationState::new(&req.video_id, Phase::Cached)
-        };
-        ai.set_state(&state.app, st, false);
-        return;
+        let prefer = prefer_row(&cfg, row);
+        if wants_translation(lyrics, prefer) {
+            apply(&mut lyrics.lines, &row.lines, prefer);
+            let origin = if row.origin == "shared" { Origin::Shared } else { Origin::Local };
+            let st = AiTranslationState {
+                model: Some(row.model.clone()),
+                origin: Some(origin),
+                ..AiTranslationState::new(&req.video_id, Phase::Cached)
+            };
+            ai.set_state(&state.app, st, false);
+            return;
+        }
     }
-    if !schedule || !cfg.auto {
+    if !schedule || !cfg.auto || !wants_translation(lyrics, cfg.prefer_over_provider) {
         return;
     }
     let job = Job {
@@ -349,7 +385,7 @@ pub fn merge_with(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics, sc
         lang: target,
         cfg,
     };
-    start(&ai, &state.app, &state.db, job, false);
+    start(&ai, &state.app, &state.db, job, Mode::Auto);
 }
 
 /// One lyric to translate.
@@ -387,10 +423,11 @@ impl Job {
     }
 }
 
-/// Starts `job` in the background unless the same translation is already running or (without
-/// `force`) failed in the last [`RETRY_AFTER`]. Lyrics already in the target language end here.
-pub fn start(ai: &Ai, app: &AppHandle, db: &Arc<Db>, job: Job, force: bool) {
-    if lang::already_in(&job.lang, &job.lines) {
+/// Starts `job` in the background unless the same translation is already running or (in
+/// [`Mode::Auto`]) failed in the last [`RETRY_AFTER`]. Lyrics already in the target language end
+/// here unless `mode` is [`Mode::Force`].
+pub fn start(ai: &Ai, app: &AppHandle, db: &Arc<Db>, job: Job, mode: Mode) {
+    if mode != Mode::Force && lang::already_in(&job.lang, &job.lines) {
         ai.set_state(app, AiTranslationState::new(&job.video_id, Phase::SameLanguage), true);
         return;
     }
@@ -401,7 +438,7 @@ pub fn start(ai: &Ai, app: &AppHandle, db: &Arc<Db>, job: Job, force: bool) {
             return;
         }
         let recent = jobs.failed.get(&key).is_some_and(|at| at.elapsed() < RETRY_AFTER);
-        if recent && !force {
+        if recent && mode == Mode::Auto {
             return;
         }
         jobs.failed.remove(&key);
@@ -411,7 +448,7 @@ pub fn start(ai: &Ai, app: &AppHandle, db: &Arc<Db>, job: Job, force: bool) {
     let (ai, app, db) = (ai.clone(), app.clone(), Arc::clone(db));
     tauri::async_runtime::spawn(async move {
         let video_id = job.video_id.clone();
-        let result = run(&ai, &app, &db, job).await;
+        let result = run(&ai, &app, &db, job, mode).await;
         let mut jobs = ai.jobs.lock().unwrap();
         jobs.running.remove(&key);
         if let Err(e) = result {
@@ -427,46 +464,50 @@ pub fn start(ai: &Ai, app: &AppHandle, db: &Arc<Db>, job: Job, force: bool) {
     });
 }
 
-async fn run(ai: &Ai, app: &AppHandle, db: &Db, job: Job) -> Result<(), String> {
+async fn run(ai: &Ai, app: &AppHandle, db: &Db, job: Job, mode: Mode) -> Result<(), String> {
     let cfg = &job.cfg;
     let base = cfg.shared_base();
     let known = ai.known_model(cfg);
-    if let (true, Some(base)) = (cfg.shared_read, base.as_deref()) {
-        match shared::fetch(base, &job.hash, &job.lang).await {
-            Ok(list) => {
-                let rows: Vec<store::Row> = list
-                    .into_iter()
-                    .filter(|t| config::is_key_part(&t.model))
-                    .map(|t| store::Row {
-                        model: t.model,
-                        lines: t.lines,
-                        origin: "shared".into(),
-                        created_at: t.created_at,
-                    })
-                    .collect();
-                let hit = pick(
-                    &rows,
-                    job.lines.len(),
-                    known.as_deref(),
-                    &cfg.provider,
-                    cfg.accept_other_models,
-                );
-                if let Some(row) = hit {
-                    save(db, &job, &row.model, &row.lines, "shared")?;
-                    landed(ai, app, &job.video_id, Phase::Cached, &row.model, Origin::Shared);
-                    return Ok(());
+    if mode != Mode::Force {
+        if let (true, Some(base)) = (cfg.shared_read, base.as_deref()) {
+            match shared::fetch(base, &job.hash, &job.lang).await {
+                Ok(list) => {
+                    let rows: Vec<store::Row> = list
+                        .into_iter()
+                        .filter(|t| config::is_key_part(&t.model))
+                        .map(|t| store::Row {
+                            model: t.model,
+                            lines: t.lines,
+                            origin: "shared".into(),
+                            created_at: t.created_at,
+                        })
+                        .collect();
+                    let hit = pick(
+                        &rows,
+                        job.lines.len(),
+                        known.as_deref(),
+                        &cfg.provider,
+                        cfg.accept_other_models,
+                    );
+                    if let Some(row) = hit {
+                        save(db, &job, &row.model, &row.lines, "shared")?;
+                        landed(ai, app, &job.video_id, Phase::Cached, &row.model, Origin::Shared);
+                        return Ok(());
+                    }
                 }
+                Err(e) => tracing::debug!(error = %e, "ai: shared cache lookup failed"),
             }
-            Err(e) => tracing::debug!(error = %e, "ai: shared cache lookup failed"),
         }
     }
 
     let model = ai.model(cfg).await?;
     // A manual run, or one started before the default model was known, may find it made already.
-    let local = db.with_conn(|c| store::rows(c, &job.hash, &job.lang));
-    if local.iter().any(|r| r.model == model && r.lines.len() == job.lines.len()) {
-        landed(ai, app, &job.video_id, Phase::Cached, &model, Origin::Local);
-        return Ok(());
+    if mode != Mode::Force {
+        let local = db.with_conn(|c| store::rows(c, &job.hash, &job.lang));
+        if local.iter().any(|r| r.model == model && r.lines.len() == job.lines.len()) {
+            landed(ai, app, &job.video_id, Phase::Cached, &model, Origin::Local);
+            return Ok(());
+        }
     }
     let st = AiTranslationState {
         model: Some(model.clone()),
@@ -475,7 +516,8 @@ async fn run(ai: &Ai, app: &AppHandle, db: &Db, job: Job) -> Result<(), String> 
     ai.set_state(app, st, true);
     let model_id = model.strip_prefix(&format!("{}/", cfg.provider)).unwrap_or(&model);
     let lines = translate(&ai.sidecar, &job, model_id).await?;
-    save(db, &job, &model, &lines, "fresh")?;
+    let origin = if mode == Mode::Force { "forced" } else { "fresh" };
+    save(db, &job, &model, &lines, origin)?;
     landed(ai, app, &job.video_id, Phase::Done, &model, Origin::Fresh);
 
     if let (true, Some(base)) = (cfg.shared_write, base) {
@@ -718,5 +760,29 @@ mod tests {
         assert_eq!(mixed_credit[0].translation, None);
         assert_eq!(mixed_credit[1].translation.as_deref(), Some("I love you through the night"));
         assert_eq!(mixed_credit[2].translation.as_deref(), Some("Come back to my heart"));
+    }
+
+    #[test]
+    fn forced_rows_override_provider_and_clear_stale_lines() {
+        let mut cfg = AiConfig::default();
+        cfg.prefer_over_provider = false;
+        let fresh = row("openai-codex/gpt", 2);
+        let forced = store::Row { origin: "forced".into(), ..row("openai-codex/gpt", 2) };
+        assert!(!prefer_row(&cfg, &fresh));
+        assert!(prefer_row(&cfg, &forced));
+
+        // When prefer is true (including forced rows), AI returning None clears stale provider text.
+        let mut lines =
+            vec![line("Hello", Some("Provider 1")), line("Oh yeah", Some("Stale provider line"))];
+        let ai_out = vec![Some("안녕".to_owned()), None];
+        assert_eq!(apply(&mut lines, &ai_out, true), 1);
+        assert_eq!(lines[0].translation.as_deref(), Some("안녕"));
+        assert_eq!(lines[1].translation, None);
+
+        // When prefer is false, provider lines remain untouched.
+        let mut keep = vec![line("Hello", Some("Provider 1")), line("Oh yeah", Some("Provider 2"))];
+        assert_eq!(apply(&mut keep, &ai_out, false), 0);
+        assert_eq!(keep[0].translation.as_deref(), Some("Provider 1"));
+        assert_eq!(keep[1].translation.as_deref(), Some("Provider 2"));
     }
 }

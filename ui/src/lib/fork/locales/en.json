@@ -90,6 +90,9 @@
 	},
 	"lyrics": {
 		"translate": "Translate with AI",
+		"force_translate": "Force AI translate",
+		"force_translate_hint": "Ignore cached translations and language detection, and translate freshly with your selected model.",
+		"force_replace_hint": "Force AI translate (replaces built-in translation)",
 		"queued": "Waiting to translate with AI…",
 		"translating": "Translating with AI…",
 		"done": "Translated by {model}",
@@ -97,7 +100,7 @@
 		"same_language": "These lyrics are already in {language}",
 		"error": "AI translation failed: {error}",
 		"retry": "Click to try again.",
-		"settings_hint": "Click for AI translation settings.",
+		"settings_hint": "Click for options.",
 		"open_settings": "AI settings"
 	},
 	"recs": {

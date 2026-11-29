@@ -116,20 +116,28 @@ export const aiLoginCancel = (loginId: string) => invoke<void>('ai_login_cancel'
 export const aiSetApiKey = (provider: string, key: string) =>
 	invoke<void>('ai_set_api_key', { provider, key });
 export const aiLogout = (provider: string) => invoke<void>('ai_logout', { provider });
-/** Translate this song now, whatever `auto` says. Progress comes as `ai-translation` events. */
-export const aiTranslateNow = (track: {
-	videoId: string;
-	title: string;
-	artists: string;
-	album?: string;
-	duration?: number;
-}) =>
+/**
+ * Translate this song now, whatever `auto` says. When `force` is true, bypasses local/shared
+ * caches and same-language detection, calls the configured model freshly, and overrides any
+ * built-in provider translation. Progress comes as `ai-translation` events.
+ */
+export const aiTranslateNow = (
+	track: {
+		videoId: string;
+		title: string;
+		artists: string;
+		album?: string;
+		duration?: number;
+	},
+	force = false
+) =>
 	invoke<void>('ai_translate_now', {
 		videoId: track.videoId,
 		title: track.title,
 		artists: track.artists,
 		album: track.album ?? null,
-		duration: track.duration ?? null
+		duration: track.duration ?? null,
+		force
 	});
 export const aiTranslationState = (videoId: string) =>
 	invoke<AiTranslationState>('ai_translation_state', { videoId });

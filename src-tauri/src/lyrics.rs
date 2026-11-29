@@ -238,6 +238,12 @@ pub async fn get_lyrics(
     }))
 }
 
+/// The song's lyrics (cached, or down the provider list) without running the AI merge hook.
+/// Used by `ai_translate_now` so manual/forced runs don't race with `merge`'s auto-translation.
+pub async fn get_raw_lyrics(state: &AppState, req: LyricsRequest) -> Option<Lyrics> {
+    cached_or_fetched(state, req).await
+}
+
 /// The source picker's choice for one song. `Some(id)`: that provider's lyrics, kept for the song
 /// (a miss leaves what was there). `None`: forget the choice and let the list decide again.
 pub async fn choose_source(
