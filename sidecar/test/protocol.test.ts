@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
+import { extractCompletedEntries, matchesTargetScript } from "../src/translate.ts";
 
 const MAIN = join(import.meta.dir, "..", "src", "main.ts");
 
@@ -172,7 +173,15 @@ describe("limusic-ai protocol", () => {
     const providers = await sidecar.ok<ProviderInfo[]>("providers");
     const codexDefault = providers.find((provider) => provider.id === "openai-codex")!.defaultModel;
     const models = await sidecar.ok<
-      { id: string; name: string; reasoning: boolean; contextWindow: number | null; input: number | null; output: number | null }[]
+      {
+        id: string;
+        name: string;
+        reasoning: boolean;
+        thinkingLevels: string[];
+        contextWindow: number | null;
+        input: number | null;
+        output: number | null;
+      }[]
     >("models", { provider: "openai-codex" });
     expect(models.length).toBeGreaterThan(0);
     expect(models.map((model) => model.id)).toContain(codexDefault!);
@@ -180,6 +189,7 @@ describe("limusic-ai protocol", () => {
       expect(typeof model.id).toBe("string");
       expect(typeof model.name).toBe("string");
       expect(typeof model.reasoning).toBe("boolean");
+      expect(Array.isArray(model.thinkingLevels)).toBe(true);
     }
   });
 
@@ -329,6 +339,50 @@ describe("limusic-ai translate (faux provider)", () => {
   test("all-empty input needs no model call", async () => {
     const result = await sidecar.ok<{ lines: (string | null)[] }>("translate", request("Song", ["", "  ", "♪"]));
     expect(result.lines).toEqual([null, null, null]);
+  });
+
+  test("streams translate_progress updates when streamId is provided", async () => {
+    const result = await sidecar.ok<{ lines: (string | null)[] }>("translate", {
+      ...request("StreamSong", ["First line", "", "Second line"]),
+      streamId: "stream-42",
+      offset: 10,
+      reasoningEffort: "low",
+    });
+    expect(result.lines).toEqual(["ko: First line", null, "ko: Second line"]);
+    const streamEvents = sidecar.events.filter(
+      (ev) => ev.event === "translate_progress" && ev.data.streamId === "stream-42",
+    );
+    expect(streamEvents.length).toBeGreaterThan(0);
+    const updates = streamEvents.flatMap(
+      (ev) => (ev.data.updates as { index: number; text: string | null }[] | undefined) ?? [],
+    );
+    expect(updates).toEqual([
+      { index: 10, text: "ko: First line" },
+      { index: 12, text: "ko: Second line" },
+    ]);
+  });
+
+  test("rejects unknown reasoningEffort", async () => {
+    const response = await sidecar.request("translate", {
+      ...request("BadEffort", ["Hello"]),
+      reasoningEffort: "turbo",
+    });
+    expect(response.error?.code).toBe("bad_request");
+  });
+
+  test("extractCompletedEntries parses streaming JSON incrementally", () => {
+    expect(extractCompletedEntries('{"lines": ["안녕')).toEqual([]);
+    expect(extractCompletedEntries('{"lines": ["안녕", "세\\"계", nu')).toEqual(["안녕", '세"계']);
+    expect(extractCompletedEntries('{"lines": ["안녕", null, "끝"]}')).toEqual(["안녕", null, "끝"]);
+    expect(extractCompletedEntries('```json\n{"lines": ["a", "b"]}\n```')).toEqual(["a", "b"]);
+  });
+
+  test("matchesTargetScript catches Chinese drift when Korean is requested", () => {
+    expect(matchesTargetScript("ko", ["只记得你一人", "云影流向远方"])).toBe(false);
+    expect(matchesTargetScript("ko", ["너만을 기억해", "구름 그림자가 흘러가"])).toBe(true);
+    expect(matchesTargetScript("ko", [null, null])).toBe(true);
+    expect(matchesTargetScript("en", ["Only remembering you", "Cloud shadows drift"])).toBe(true);
+    expect(matchesTargetScript("en", ["只记得你一人"])).toBe(false);
   });
 
   test("shutdown answers and exits", async () => {

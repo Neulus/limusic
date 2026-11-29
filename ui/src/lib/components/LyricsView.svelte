@@ -77,6 +77,7 @@
 	import KaraokeButton from './KaraokeButton.svelte';
 	import LyricsFileButton from './LyricsFileButton.svelte';
 	import { AiLyricsButton } from '$lib/fork';
+	import { onAiTranslationStream } from '$lib/fork/ai';
 	import { link } from '$lib/link.svelte';
 	import { voices } from '$lib/lyricvoices';
 	import { durationSecs, lyricsFor, setNowLyrics } from '$lib/nowlyrics.svelte';
@@ -170,6 +171,42 @@
 					missing = !l || l.instrumental;
 				})
 				.catch(() => {});
+		});
+		return () => void sub.then((u) => u());
+	});
+
+	// Stream AI translations directly into the visible lines as the model produces them.
+	$effect(() => {
+		if (preview) return;
+		const sub = onAiTranslationStream((e) => {
+			const now = playback.now;
+			if (!now || now.videoId !== e.videoId || requested !== e.videoId) return;
+			if (e.reset) {
+				ask(now)
+					.then((l) => {
+						if (requested !== e.videoId) return;
+						lyrics = l;
+						missing = !l || l.instrumental;
+					})
+					.catch(() => {});
+				return;
+			}
+			if (!lyrics) return;
+			let changed = false;
+			for (const u of e.updates) {
+				const line = lyrics.lines[u.index];
+				if (!line) continue;
+				if (u.text) {
+					if (e.prefer || !line.translation) {
+						line.translation = u.text;
+						changed = true;
+					}
+				} else if (e.prefer && line.translation) {
+					line.translation = undefined;
+					changed = true;
+				}
+			}
+			if (changed) setNowLyrics(e.videoId, lyrics);
 		});
 		return () => void sub.then((u) => u());
 	});

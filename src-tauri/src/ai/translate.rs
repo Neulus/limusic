@@ -58,6 +58,8 @@ pub struct AiModel {
     #[serde(default)]
     pub reasoning: bool,
     #[serde(default)]
+    pub thinking_levels: Vec<String>,
+    #[serde(default)]
     pub context_window: Option<f64>,
     #[serde(default)]
     pub input: Option<f64>,
@@ -106,14 +108,40 @@ impl AiTranslationState {
     }
 }
 
+/// One streamed translation line update (`ai-translation-stream`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTranslationStreamLine {
+    pub index: usize,
+    pub text: Option<String>,
+}
+
+/// Live partial translation update emitted to the UI while a model streams lines.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTranslationStreamEvent {
+    pub video_id: String,
+    pub prefer: bool,
+    #[serde(default)]
+    pub reset: bool,
+    #[serde(default)]
+    pub updates: Vec<AiTranslationStreamLine>,
+}
+
 /// (lyrics hash, lang, provider/model as configured) — one translation in the making.
 type Key = (String, String, String);
+
+struct StreamMeta {
+    video_id: String,
+    prefer: bool,
+}
 
 #[derive(Default)]
 struct Jobs {
     running: HashSet<Key>,
     failed: HashMap<Key, Instant>,
     states: HashMap<String, (Instant, AiTranslationState)>,
+    streams: HashMap<String, StreamMeta>,
     last_video_id: Option<String>,
 }
 
@@ -217,6 +245,27 @@ impl Ai {
             let _ = app.emit("ai-translation", AiTranslationState::idle(&id));
             let _ = app.emit("lyrics-updated", &id);
         }
+    }
+
+    /// Forwards a `translate_progress` sidecar event to the UI as `ai-translation-stream`.
+    pub fn on_stream_progress(&self, app: &AppHandle, data: serde_json::Value) {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SidecarProgress {
+            stream_id: String,
+            #[serde(default)]
+            reset: bool,
+            #[serde(default)]
+            updates: Vec<AiTranslationStreamLine>,
+        }
+        let Ok(p) = serde_json::from_value::<SidecarProgress>(data) else { return };
+        let meta = {
+            let jobs = self.jobs.lock().unwrap();
+            jobs.streams.get(&p.stream_id).map(|m| (m.video_id.clone(), m.prefer))
+        };
+        let Some((video_id, prefer)) = meta else { return };
+        let ev = AiTranslationStreamEvent { video_id, prefer, reset: p.reset, updates: p.updates };
+        let _ = app.emit("ai-translation-stream", &ev);
     }
 }
 
@@ -333,6 +382,17 @@ fn prefer_row(cfg: &AiConfig, row: &store::Row) -> bool {
     cfg.prefer_over_provider || row.origin == "forced"
 }
 
+/// Whether an AI translation's non-empty lines actually match `target` (rejects model drift such
+/// as Simplified Chinese returned for `ko`). Empty / all-null results pass (e.g. all-vocable).
+pub fn valid_ai_translation(target: &str, lines: &[Option<String>]) -> bool {
+    let kept: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l.as_deref().map(str::trim))
+        .filter(|t| !t.is_empty() && lang::has_letters(t))
+        .collect();
+    kept.is_empty() || lang::matches_target(target, kept)
+}
+
 /// The contract's merge hook (see `mod.rs` `Hook`): strips provider translations in the wrong
 /// language, lays a cached translation over the lyrics, and starts a background translation when
 /// there is none and `auto` is on. Sync and cheap: one settings read and one indexed query.
@@ -355,7 +415,12 @@ pub fn merge_with(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics, sc
         return;
     }
     let (normed, hash) = hash::lyrics_hash(lyrics.lines.iter().map(|l| l.text.as_str()));
-    let rows = state.db.with_conn(|c| store::rows(c, &hash, &target));
+    let rows: Vec<store::Row> = state
+        .db
+        .with_conn(|c| store::rows(c, &hash, &target))
+        .into_iter()
+        .filter(|r| valid_ai_translation(&target, &r.lines))
+        .collect();
     let model = ai.known_model(&cfg);
     let accept_other = cfg.shared_read && cfg.accept_other_models;
     let hit = pick(&rows, normed.len(), model.as_deref(), &cfg.provider, accept_other);
@@ -474,7 +539,10 @@ async fn run(ai: &Ai, app: &AppHandle, db: &Db, job: Job, mode: Mode) -> Result<
                 Ok(list) => {
                     let rows: Vec<store::Row> = list
                         .into_iter()
-                        .filter(|t| config::is_key_part(&t.model))
+                        .filter(|t| {
+                            config::is_key_part(&t.model)
+                                && valid_ai_translation(&job.lang, &t.lines)
+                        })
                         .map(|t| store::Row {
                             model: t.model,
                             lines: t.lines,
@@ -504,7 +572,11 @@ async fn run(ai: &Ai, app: &AppHandle, db: &Db, job: Job, mode: Mode) -> Result<
     // A manual run, or one started before the default model was known, may find it made already.
     if mode != Mode::Force {
         let local = db.with_conn(|c| store::rows(c, &job.hash, &job.lang));
-        if local.iter().any(|r| r.model == model && r.lines.len() == job.lines.len()) {
+        if local.iter().any(|r| {
+            r.model == model
+                && r.lines.len() == job.lines.len()
+                && valid_ai_translation(&job.lang, &r.lines)
+        }) {
             landed(ai, app, &job.video_id, Phase::Cached, &model, Origin::Local);
             return Ok(());
         }
@@ -515,7 +587,43 @@ async fn run(ai: &Ai, app: &AppHandle, db: &Db, job: Job, mode: Mode) -> Result<
     };
     ai.set_state(app, st, true);
     let model_id = model.strip_prefix(&format!("{}/", cfg.provider)).unwrap_or(&model);
-    let lines = translate(&ai.sidecar, &job, model_id).await?;
+    let stream_id = format!("{:016x}", rand::random::<u64>());
+    let prefer_stream = cfg.prefer_over_provider || mode == Mode::Force;
+    {
+        let mut jobs = ai.jobs.lock().unwrap();
+        jobs.streams.insert(
+            stream_id.clone(),
+            StreamMeta { video_id: job.video_id.clone(), prefer: prefer_stream },
+        );
+    }
+    let translate_res = translate(&ai.sidecar, &job, model_id, &stream_id).await;
+    ai.jobs.lock().unwrap().streams.remove(&stream_id);
+    let lines = match translate_res {
+        Ok(lines) if valid_ai_translation(&job.lang, &lines) => lines,
+        Ok(_) => {
+            let reset = AiTranslationStreamEvent {
+                video_id: job.video_id.clone(),
+                prefer: prefer_stream,
+                reset: true,
+                updates: Vec::new(),
+            };
+            let _ = app.emit("ai-translation-stream", &reset);
+            return Err(format!(
+                "bad_output: model replied in the wrong language (expected {})",
+                job.lang
+            ));
+        }
+        Err(e) => {
+            let reset = AiTranslationStreamEvent {
+                video_id: job.video_id.clone(),
+                prefer: prefer_stream,
+                reset: true,
+                updates: Vec::new(),
+            };
+            let _ = app.emit("ai-translation-stream", &reset);
+            return Err(e);
+        }
+    };
     let origin = if mode == Mode::Force { "forced" } else { "fresh" };
     save(db, &job, &model, &lines, origin)?;
     landed(ai, app, &job.video_id, Phase::Done, &model, Origin::Fresh);
@@ -573,8 +681,10 @@ async fn translate(
     sidecar: &Sidecar,
     job: &Job,
     model_id: &str,
+    stream_id: &str,
 ) -> Result<Vec<Option<String>>, String> {
     let mut out = Vec::with_capacity(job.lines.len());
+    let mut offset = 0usize;
     for chunk in chunks(&job.lines) {
         let params = json!({
             "provider": job.cfg.provider,
@@ -584,6 +694,9 @@ async fn translate(
             "title": job.title,
             "artist": job.artists,
             "lines": chunk,
+            "reasoningEffort": job.cfg.reasoning_effort,
+            "streamId": stream_id,
+            "offset": offset,
         });
         let v = sidecar.call("translate", params).await.map_err(|e: RpcError| e.to_string())?;
         let r: TranslateResult =
@@ -595,6 +708,7 @@ async fn translate(
             tracing::debug!(%usage, "ai: translate usage");
         }
         out.extend(r.lines);
+        offset += chunk.len();
     }
     Ok(out)
 }
@@ -784,5 +898,17 @@ mod tests {
         assert_eq!(apply(&mut keep, &ai_out, false), 0);
         assert_eq!(keep[0].translation.as_deref(), Some("Provider 1"));
         assert_eq!(keep[1].translation.as_deref(), Some("Provider 2"));
+    }
+
+    #[test]
+    fn rejects_wrong_language_ai_translations() {
+        let chinese_drift = vec![Some("只记得你一人".into()), Some("云影流向远方".into())];
+        assert!(!valid_ai_translation("ko", &chinese_drift));
+        assert!(!valid_ai_translation("en", &chinese_drift));
+        assert!(valid_ai_translation("zh-Hans", &chinese_drift));
+
+        let korean = vec![Some("너만을 기억해".into()), None, Some("구름 그림자가 흘러가".into())];
+        assert!(valid_ai_translation("ko", &korean));
+        assert!(valid_ai_translation("ko", &[None, None]));
     }
 }

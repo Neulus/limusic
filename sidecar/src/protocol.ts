@@ -113,6 +113,15 @@ export function optionalString(params: Params, key: string): string {
   return value;
 }
 
+export function optionalNumber(params: Params, key: string): number {
+  const value = params[key];
+  if (value === undefined || value === null) return 0;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new RpcError("bad_request", `params.${key} must be a non-negative integer`);
+  }
+  return value;
+}
+
 export function requireStringArray(params: Params, key: string): string[] {
   const value = params[key];
   if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {

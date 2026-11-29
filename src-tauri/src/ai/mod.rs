@@ -34,6 +34,12 @@ pub fn init(app: &tauri::AppHandle, data_dir: &Path, state: Arc<AppState>) {
     }
     let handle = app.clone();
     let events: sidecar::EventSink = Arc::new(move |name: &str, data: Value| {
+        if name == "translate_progress" {
+            if let Some(ai) = handle.try_state::<translate::Ai>() {
+                ai.on_stream_progress(&handle, data);
+            }
+            return;
+        }
         if name != "login" {
             tracing::debug!(event = name, "ai sidecar: unhandled event");
             return;

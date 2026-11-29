@@ -10,6 +10,8 @@ export interface AiConfig {
 	provider: string;
 	/** Empty: the provider's `defaultModel`. */
 	model: string;
+	/** Empty: fastest supported level; else `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`. */
+	reasoningEffort: string;
 	/** BCP-47-ish (`ko`, `zh-Hans`, `pt-BR`). Empty: follow the app's UI language. */
 	targetLang: string;
 	/** AI replaces a translation the lyrics provider sent. */
@@ -46,6 +48,7 @@ export interface AiModel {
 	id: string;
 	name: string;
 	reasoning: boolean;
+	thinkingLevels?: string[];
 	contextWindow: number | null;
 	/** $ per million tokens, when known. */
 	input: number | null;
@@ -144,7 +147,21 @@ export const aiTranslationState = (videoId: string) =>
 /** Drops every AI translation kept on this computer; resolves to how many there were. */
 export const aiClearCache = () => invoke<number>('ai_clear_cache');
 
+export interface AiTranslationStreamLine {
+	index: number;
+	text: string | null;
+}
+
+export interface AiTranslationStreamEvent {
+	videoId: string;
+	prefer: boolean;
+	reset: boolean;
+	updates: AiTranslationStreamLine[];
+}
+
 export const onAiLogin = (cb: (e: AiLoginEvent) => void): Promise<UnlistenFn> =>
 	listen<AiLoginEvent>('ai-login', (e) => cb(e.payload));
 export const onAiTranslation = (cb: (s: AiTranslationState) => void): Promise<UnlistenFn> =>
 	listen<AiTranslationState>('ai-translation', (e) => cb(e.payload));
+export const onAiTranslationStream = (cb: (e: AiTranslationStreamEvent) => void): Promise<UnlistenFn> =>
+	listen<AiTranslationStreamEvent>('ai-translation-stream', (e) => cb(e.payload));

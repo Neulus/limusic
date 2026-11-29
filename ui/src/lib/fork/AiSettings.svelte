@@ -23,9 +23,19 @@
 
 	/** Offered whatever the UI language is; the app's own language is the first choice. */
 	const TARGETS = ['ko', 'en', 'ja', 'zh-Hans', 'zh-Hant', 'es', 'fr', 'de', 'pt-BR', 'ru', 'vi', 'id', 'th'];
-	/** Select values can't be empty, so the two "follow something else" choices get a token. */
+	/** Select values can't be empty, so the "follow something else" choices get a token. */
 	const FOLLOW_APP = ':app';
 	const DEFAULT_MODEL = ':default';
+	const AUTO_REASONING = ':auto';
+	const REASONING_LABELS: Record<string, () => string> = {
+		off: () => ft('ai.reasoning_off'),
+		minimal: () => ft('ai.reasoning_minimal'),
+		low: () => ft('ai.reasoning_low'),
+		medium: () => ft('ai.reasoning_medium'),
+		high: () => ft('ai.reasoning_high'),
+		xhigh: () => ft('ai.reasoning_xhigh'),
+		max: () => ft('ai.reasoning_max')
+	};
 
 	const cfg = $derived(aiState.config);
 	let runtime = $state<ai.AiRuntime | null>(null);
@@ -81,6 +91,31 @@
 		];
 	});
 	const modelValue = $derived(cfg?.model || DEFAULT_MODEL);
+
+	const activeModel = $derived.by(() => {
+		const id = cfg?.model || current?.defaultModel || '';
+		return models.find((m) => m.id === id) ?? null;
+	});
+
+	const reasoningLevels = $derived.by(() => {
+		const supported = activeModel?.thinkingLevels ?? [];
+		if (supported.length > 0) return supported;
+		return activeModel?.reasoning ? ['off', 'minimal', 'low', 'medium', 'high'] : [];
+	});
+
+	const showReasoning = $derived(reasoningLevels.length > 1 || !!cfg?.reasoningEffort);
+
+	const reasoningOptions = $derived.by(() => {
+		const levels = [...reasoningLevels];
+		if (cfg?.reasoningEffort && !levels.includes(cfg.reasoningEffort)) {
+			levels.push(cfg.reasoningEffort);
+		}
+		return [
+			{ value: AUTO_REASONING, label: ft('ai.reasoning_auto') },
+			...levels.map((l) => ({ value: l, label: REASONING_LABELS[l]?.() ?? l }))
+		];
+	});
+	const reasoningValue = $derived(cfg?.reasoningEffort || AUTO_REASONING);
 
 	async function save(patch: Partial<ai.AiConfig>) {
 		try {
@@ -283,6 +318,14 @@
 							tall: true
 						})}
 						{@render row({ title: ft('ai.model'), desc: ft('ai.model_hint'), control: modelSelect })}
+						{#if showReasoning}
+							{@render row({
+								title: ft('ai.reasoning_effort'),
+								desc: ft('ai.reasoning_effort_hint'),
+								control: reasoningSelect,
+								tall: true
+							})}
+						{/if}
 					{/if}
 				</div>
 			</section>
@@ -412,6 +455,25 @@
 						<span class="ml-auto shrink-0 text-[10px] text-muted-foreground">{ft('ai.model_reasoning')}</span>
 					{/if}
 				</Select.Item>
+			{/each}
+		</Select.Content>
+	</Select.Root>
+{/snippet}
+
+{#snippet reasoningSelect()}
+	<Select.Root
+		type="single"
+		value={reasoningValue}
+		onValueChange={(v) => save({ reasoningEffort: v === AUTO_REASONING ? '' : v })}
+	>
+		<Select.Trigger class="w-56 shrink-0" aria-label={ft('ai.reasoning_effort')}>
+			<span class="flex-1 truncate text-left">
+				{reasoningOptions.find((o) => o.value === reasoningValue)?.label ?? reasoningValue}
+			</span>
+		</Select.Trigger>
+		<Select.Content>
+			{#each reasoningOptions as opt (opt.value)}
+				<Select.Item value={opt.value} label={opt.label}>{opt.label}</Select.Item>
 			{/each}
 		</Select.Content>
 	</Select.Root>

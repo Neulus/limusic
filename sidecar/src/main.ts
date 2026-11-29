@@ -13,7 +13,9 @@ import { buildModels, getProvider, listModels, listProviders, resolveModel } fro
 import { deviceIdProvider } from "./device-id.ts";
 import { LoginManager } from "./login.ts";
 import {
+  emit,
   flushAndExit,
+  optionalNumber,
   optionalString,
   parseRequest,
   redirectConsoleToStderr,
@@ -82,12 +84,19 @@ const handlers: Record<string, (params: Params) => unknown> = {
       throw new RpcError("bad_request", `params.lines has more than ${MAX_TRANSLATE_LINES} entries`);
     }
     const model = resolveModel(models, requireString(params, "provider"), optionalString(params, "model"));
+    const streamId = optionalString(params, "streamId");
+    const offset = optionalNumber(params, "offset");
     return translate(models, model, {
       targetCode: requireString(params, "targetCode"),
       targetName: requireString(params, "targetName"),
       title: optionalString(params, "title"),
       artist: optionalString(params, "artist"),
       lines,
+      reasoningEffort: optionalString(params, "reasoningEffort"),
+      offset,
+      onProgress: streamId
+        ? (event) => emit("translate_progress", { streamId, ...event })
+        : undefined,
     });
   },
 };

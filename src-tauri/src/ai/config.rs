@@ -20,6 +20,8 @@ pub struct AiConfig {
     pub provider: String,
     /// Model id within `provider`; empty = the provider's `defaultModel` (sidecar `providers`).
     pub model: String,
+    /// Reasoning effort (`""` = auto/fastest, else `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`).
+    pub reasoning_effort: String,
     /// Empty = the app's UI language (settings row `locale`).
     pub target_lang: String,
     /// The AI translation replaces one the lyrics provider (Netease) sent.
@@ -40,6 +42,7 @@ impl Default for AiConfig {
             auto: true,
             provider: "openai-codex".into(),
             model: String::new(),
+            reasoning_effort: String::new(),
             target_lang: String::new(),
             prefer_over_provider: true,
             shared_read: true,
@@ -96,6 +99,13 @@ impl AiConfig {
         }
         if !self.model.is_empty() && !is_key_part(&self.model) {
             return Err(format!("invalid model id: {:?}", self.model));
+        }
+        self.reasoning_effort = self.reasoning_effort.trim().to_ascii_lowercase();
+        if !matches!(
+            self.reasoning_effort.as_str(),
+            "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        ) {
+            return Err(format!("invalid reasoningEffort: {:?}", self.reasoning_effort));
         }
         let lang = self.target_lang.trim();
         self.target_lang = if lang.is_empty() {
@@ -166,6 +176,7 @@ mod tests {
             "auto",
             "provider",
             "model",
+            "reasoningEffort",
             "targetLang",
             "preferOverProvider",
             "sharedRead",
@@ -202,6 +213,14 @@ mod tests {
         assert!(bad(AiConfig { target_lang: "not a lang".into(), ..AiConfig::default() }));
         assert!(bad(AiConfig { shared_url: "ftp://x".into(), ..AiConfig::default() }));
         assert!(bad(AiConfig { shared_token: "a\nb".into(), ..AiConfig::default() }));
+        assert!(bad(AiConfig { reasoning_effort: "turbo".into(), ..AiConfig::default() }));
+        assert_eq!(
+            AiConfig { reasoning_effort: " HIGH ".into(), ..AiConfig::default() }
+                .validated()
+                .unwrap()
+                .reasoning_effort,
+            "high"
+        );
     }
 
     #[test]

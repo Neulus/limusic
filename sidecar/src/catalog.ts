@@ -8,6 +8,7 @@ import {
   type FauxResponseFactory,
   type Model,
   type Models,
+  type ModelThinkingLevel,
   type MutableModels,
   type Provider,
 } from "@earendil-works/pi-ai";
@@ -67,6 +68,7 @@ export interface ModelInfo {
   id: string;
   name: string;
   reasoning: boolean;
+  thinkingLevels: ModelThinkingLevel[];
   contextWindow: number | null;
   input: number | null;
   output: number | null;
@@ -120,6 +122,7 @@ export function listModels(models: Models, providerId: string): ModelInfo[] {
       id: model.id,
       name: model.name,
       reasoning: model.reasoning,
+      thinkingLevels: getSupportedThinkingLevels(model),
       contextWindow: model.contextWindow > 0 ? model.contextWindow : null,
       input: priced ? model.cost.input : null,
       output: priced ? model.cost.output : null,
