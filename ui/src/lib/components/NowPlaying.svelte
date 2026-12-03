@@ -99,19 +99,20 @@
 
 	// Enlarged lyrics take the whole view, the picture and the tab strip included. A class swap
 	// rather than unmounting the tabs: LyricsView must survive it or it refetches and loses its
-	// scroll position.
-	let big = $state(false);
+	// scroll position. Fork: lifted onto `np.lyricsExpanded` so close/reopen preserves it.
+	const big = $derived(tabbed && np.tab === 'lyrics' && np.lyricsExpanded);
 	/** The picture's box, for the ambient light to glow around. */
 	let picBox = $state<HTMLElement | null>(null);
 	$effect(() => {
-		if (np.tab !== 'lyrics') big = false; // nothing to enlarge on the queue tab
+		// Fork: clear persisted enlarged state when leaving tabbed lyrics.
+		if (!tabbed || np.tab !== 'lyrics') np.lyricsExpanded = false; // nothing to enlarge off the lyrics tab
 	});
 	// The lyric line under the cover opens the lyrics page: tabbed, the enlarged lyrics tab (Esc
 	// steps back to the cover); otherwise the lyrics panel, like the player bar's button.
 	function openLyrics() {
 		if (!tabbed) return onLyrics();
 		np.tab = 'lyrics';
-		big = true;
+		np.lyricsExpanded = true;
 	}
 
 	// Esc steps back one level: out of the enlarged lyrics, then out of the view. A dialog or menu
@@ -120,7 +121,7 @@
 	function onKey(e: KeyboardEvent) {
 		if (e.key !== 'Escape' || e.defaultPrevented || ui.theaterOpen || typing(e.target)) return;
 		e.preventDefault();
-		if (big) big = false;
+		if (big) np.lyricsExpanded = false;
 		else np.open = false;
 	}
 
@@ -428,9 +429,10 @@
 					{/if}
 				</Tabs.List>
 				{#if np.tab === 'lyrics'}
+					<!-- Fork: enlarged lyrics state is persisted on np.lyricsExpanded -->
 					<button
 						type="button"
-						onclick={() => (big = !big)}
+						onclick={() => (np.lyricsExpanded = !np.lyricsExpanded)}
 						class="flex cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground {stage
 							? 'size-8 rounded-full hover:bg-foreground/10'
 							: 'rounded-md p-1.5'}"

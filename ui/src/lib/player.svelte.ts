@@ -55,7 +55,12 @@ export const playback = $state({
  * "play this" path already goes through this module. The open has to happen at the click: a
  * gapless advance looks exactly like a user play from the `now-playing` event alone.
  */
-export const np = $state({ open: false, tab: 'queue' as 'queue' | 'lyrics' | 'comments' });
+export const np = $state({
+	open: false,
+	tab: 'queue' as 'queue' | 'lyrics' | 'comments',
+	// Fork: remember enlarged lyrics across NowPlaying close/reopen.
+	lyricsExpanded: false
+});
 
 /** Which views are fully over the routed page: set once a view's fly or fade in is done, cleared
  *  when its way out starts. While either holds, the layout takes the page out of rendering. */
