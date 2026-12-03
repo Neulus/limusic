@@ -180,7 +180,7 @@ async fn build_discovery(
     let mut extras = Vec::new();
     if !albums.is_empty() {
         extras.push(Section {
-            title: if ko { "맞춤 추천 앨범".into() } else { "Albums for you".into() },
+            title: if ko { "맞춤 앨범".into() } else { "Albums for you".into() },
             kind: Some("albums_for_you"),
             items: albums,
             more_browse_id: None,
