@@ -154,7 +154,8 @@
 	<div class="flex items-center justify-center px-2 py-2 {wide('lg:justify-between')}">
 		<span class="hidden font-heading text-lg font-bold tracking-tight {wide('lg:block')}">Limusic</span>
 		<!-- Column when collapsed: the two buttons don't fit side by side in the 64px rail. -->
-		<div class="flex items-center gap-1 {collapsed ? 'flex-col' : ''}">
+		<!-- Fork: stack below lg too, since the rail is 64px wide when auto-collapsed by the breakpoint. -->
+		<div class="flex flex-col items-center gap-1 {wide('lg:flex-row')}">
 			<Button
 				variant="ghost"
 				size="icon-sm"
@@ -196,6 +197,7 @@
 
 	<nav class="mt-2 flex flex-col gap-1">
 		{#each nav as n (n.href)}
+			<!-- Fork: px-2 on the 64px rail so 20px icon + padding fits the 40px inner width without shifting right. -->
 			<a
 				href={n.href}
 				onclick={n.href === '/search' ? async (e) => {
@@ -210,8 +212,8 @@
 				title={n.label}
 				data-nav-item
 				data-nav-active={isActive(n.href) ? '' : undefined}
-				class="group relative flex items-center justify-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors {wide(
-					'lg:justify-start'
+				class="group relative flex items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm font-medium transition-colors {wide(
+					'lg:justify-start lg:px-3'
 				)} {isActive(n.href)
 					? 'bg-primary/10 text-primary'
 					: 'text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground'}"
@@ -233,8 +235,8 @@
 		<button
 			onclick={() => (ui.settingsOpen = true)}
 			title={t('nav.settings')}
-			class="group flex items-center justify-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent/50 hover:text-sidebar-foreground {wide(
-				'lg:justify-start'
+			class="group flex items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm font-medium text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent/50 hover:text-sidebar-foreground {wide(
+				'lg:justify-start lg:px-3'
 			)}"
 		>
 			<HugeiconsIcon
@@ -249,7 +251,9 @@
 		<button
 			onclick={openImporting}
 			title={importing.label}
-			class="mt-2 flex flex-col gap-1.5 rounded-lg bg-primary/10 px-3 py-2 text-left text-xs font-medium text-primary transition-colors hover:bg-primary/15"
+			class="mt-2 flex flex-col gap-1.5 rounded-lg bg-primary/10 px-2 py-2 text-left text-xs font-medium text-primary transition-colors hover:bg-primary/15 {wide(
+				'lg:px-3'
+			)}"
 		>
 			<span class="flex items-center justify-center gap-3 {wide('lg:justify-start')}">
 				<HugeiconsIcon icon={SpotifyIcon} class="h-5 w-5 shrink-0" />
