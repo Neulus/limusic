@@ -152,6 +152,7 @@ pub async fn playlist(
         continuation: None,
         owned: false,
         collaborative: false,
+        contributor: false,
         sort_menu: None,
         suggestions: None,
     };
@@ -565,6 +566,7 @@ mod tests {
             continuation: Some("stale_token".into()),
             owned: false,
             collaborative: false,
+            contributor: false,
             sort_menu: None,
             suggestions: None,
         };
@@ -579,6 +581,7 @@ mod tests {
             continuation: None,
             owned: false,
             collaborative: false,
+            contributor: false,
             sort_menu: None,
             suggestions: None,
         };

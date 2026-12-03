@@ -26,6 +26,8 @@ export interface SongItem {
 	album?: string;
 	/** The album's browseId (`MPRE…`), when linked — makes the album navigable. */
 	album_id?: string;
+	/** Release year ("2025"), off the queue byline or the album page header (#664). */
+	year?: string;
 	duration?: string;
 	/** Play count as YouTube abbreviates it ("53M"). Album, artist and search rows. */
 	play_count?: string;
@@ -296,6 +298,8 @@ export interface PlaylistPage {
 	owned: boolean;
 	/** Collaboration is on: others can add to it, and each person may remove only what they added. */
 	collaborative: boolean;
+	/** A collaborative playlist the user was invited to, so may add to (not one only saved). */
+	contributor: boolean;
 	/** Absent on lists YouTube will not reorder: albums, its own radio mixes, On Repeat. */
 	sortMenu?: SortMenu;
 	/** YouTube's own suggestions shelf (`getPlaylistSuggestions`), on playlists you own under 100
@@ -353,6 +357,8 @@ export interface AlbumPage {
 	inLibrary: boolean;
 	/** Card shelves under the tracks: other versions, more from the artist, related releases. */
 	sections?: ArtistCarousel[];
+	/** The album asked for is gone from YouTube and this is its re-release, under this id (#797). */
+	movedTo?: string;
 }
 
 export interface ArtistPage {
@@ -398,7 +404,7 @@ export const playIndex = (index: number, start?: number) =>
 	invoke<void>('play_index', { index, start });
 /** Play the current track's `counterpart` from the same position. Resolves once it plays. */
 export const switchVersion = () => invoke<void>('switch_version');
-/** Remove an upcoming track from the queue (host/local only — guests are add-only). */
+/** Remove an upcoming track from the queue (a guest's goes to the host if the room allows it). */
 export const removeFromQueue = (index: number) => invoke<void>('remove_from_queue', { index });
 /** Drag-to-reorder: move the upcoming queue item at `from` to index `to` (both past the playing
  * track — the history and the playing row don't move). */
@@ -522,6 +528,8 @@ export { DEFAULT_REVERB } from './effect-presets';
 /** Session-only tempo, pitch, and independent reverb controls. */
 export const setPlaybackParams = (speed: number, semitones: number, reverb: Reverb) =>
 	invoke<void>('set_playback_params', { speed, semitones, reverb });
+/** The lyrics pages' session-only hold on crossfade (#694); the setting is untouched. */
+export const setCrossfadeHold = (on: boolean) => invoke<void>('set_crossfade_hold', { on });
 export const onPlaybackParams = (cb: (p: { speed: number; semitones: number; reverb: Reverb }) => void) =>
 	listen<{ speed: number; semitones: number; reverb: Reverb }>('playback-params', (e) => cb(e.payload));
 export const getQueue = () => invoke<QueueState>('get_queue');
@@ -931,15 +939,38 @@ export interface ListeningStats {
 	topSongs: TopSong[];
 	topArtists: TopArtist[];
 	topAlbums: TopAlbum[];
+	/** The first song heard in the window and when (unix secs). The Recap opens on it. */
+	firstSong: { song: SongItem; at: number } | null;
 	/** Unix secs of the oldest play on record; null when nothing has been counted yet. */
 	firstAt: number | null;
 	/** Days in a row with a play, up to today, and the longest run ever. Whole history. */
 	streak: number;
 	bestStreak: number;
 }
-/** `since`: unix secs where the window starts, 0 for all time. It always ends now. */
-export const listeningStats = (since: number) =>
-	invoke<ListeningStats>('listening_stats', { since });
+/** `since`: unix secs where the window starts, 0 for all time. It ends at `until`, or now. `top`:
+ *  how many top songs to answer (10 by default, at most 100). */
+export const listeningStats = (since: number, until?: number, top?: number) =>
+	invoke<ListeningStats>('listening_stats', { since, until, top });
+/** The Recap's listening clock: the three songs played most in `[since, until)` at a local hour
+ *  from `from` up to `to` (round past midnight when `from` is the larger). */
+export const recapHourSongs = (since: number, until: number, from: number, to: number) =>
+	invoke<TopSong[]>('recap_hour_songs', { since, until, from, to });
+/** The Recap's song of the year, day by day: its plays per local day (`2026-10-17`) in
+ *  `[since, until)`, oldest first, days without one left out. */
+export const recapSongDays = (videoId: string, since: number, until: number) =>
+	invoke<[string, number][]>('recap_song_days', { videoId, since, until });
+/** The Recap's share card (a PNG) through a save dialog; `false` when it was cancelled. */
+export const saveRecapCard = (png: Uint8Array, name: string) =>
+	invoke<boolean>('save_recap_card', png, { headers: { 'x-file-name': encodeURIComponent(name) } });
+/** The Recap's share card onto the clipboard as an image. */
+export const copyRecapCard = (png: Uint8Array) => invoke<void>('copy_recap_card', png);
+/** The Recap's soundtrack: `videoId` from `at` seconds on a preview player of its own, which no
+ *  queue, stat, scrobble or watch history sees. */
+export const previewPlay = (videoId: string, isUpload: boolean, durationSecs: number, at: number) =>
+	invoke<void>('preview_play', { videoId, isUpload, durationSecs, at });
+export const previewStop = () => invoke<void>('preview_stop');
+/** The soundtrack's own level, 0-100. The main player's volume is left alone. */
+export const previewVolume = (volume: number) => invoke<void>('preview_volume', { volume });
 /** The `limit` most played artists of all time, on the stats page's counts. Home's Familiar Artists. */
 export const topArtists = (limit: number) => invoke<TopArtist[]>('top_artists', { limit });
 /** Forget every counted play. On Repeat empties with it. */
@@ -1044,6 +1075,22 @@ export const moveInPlaylist = (playlistId: string, setVideoId: string, beforeSet
  *  Answers the new id: a `LOCALPLAYLIST:` browseId for a local one, YouTube's playlist id else. */
 export const createPlaylist = (title: string, local = false) =>
 	invoke<string>('create_playlist', { title, local });
+/** Open a playlist you own to collaborators, or close it. Opening answers a fresh invite link.
+ *  `makeUnlisted`: it is private, which takes no collaborators, so it goes unlisted first. */
+export const setPlaylistCollaboration = (playlistId: string, enabled: boolean, makeUnlisted = false) =>
+	invoke<string | null>('set_playlist_collaboration', { playlistId, enabled, makeUnlisted });
+/** Another invite link for a playlist already open to collaborators. Never closes it. */
+export const getPlaylistInviteLink = (playlistId: string) =>
+	invoke<string>('playlist_invite_link', { playlistId });
+/** Join a collaborative playlist with the `jct` token from its invite link. `false`: YouTube
+ *  refused it the way it refuses a collaborator already in, which only the library can confirm. */
+export const joinPlaylistCollaboration = (playlistId: string, token: string) =>
+	invoke<boolean>('join_playlist_collaboration', { playlistId, token });
+/** What the collaboration commands reject with, codes the UI words: YouTube wouldn't open the
+ *  playlist; it wouldn't and the playlist was left unlisted; the invite link no longer works. */
+export const COLLAB_REFUSED = 'collab_refused';
+export const COLLAB_LEFT_UNLISTED = 'collab_left_unlisted';
+export const INVITE_INVALID = 'invite_invalid';
 /** Add whole songs to a playlist on this machine, in one write. Answers per song whether it went
  *  in: `false` means the playlist already had it. Local files are fine here. */
 export const addToLocalPlaylist = (playlistId: string, items: SongItem[]) =>
@@ -1052,7 +1099,7 @@ export const addToLocalPlaylist = (playlistId: string, items: SongItem[]) =>
  *  YouTube is never told about it, so an untouched one can't be overwritten. */
 export const editPlaylistDetails = (
 	playlistId: string,
-	changes: { name?: string; description?: string; public?: boolean }
+	changes: { name?: string; description?: string; privacy?: 'PUBLIC' | 'UNLISTED' | 'PRIVATE' }
 ) => invoke<void>('edit_playlist_details', { playlistId, ...changes });
 /** Custom playlist artwork. `path` is a file the user picked; `null` drops it. Answers where the
  *  local copy went, and on a removal the thumbnail YouTube rebuilt from the tracks (that one is
@@ -1236,6 +1283,15 @@ export const onUiVisible = (cb: (v: boolean) => void): Promise<UnlistenFn> =>
 	listen<boolean>('ui-visible', (e) => cb(e.payload));
 /** `limusic-app <link>` (#348): the arguments a cold launch was given, handed over once... */
 export const takeLaunchArgs = () => invoke<string[]>('take_launch_args');
+/**
+ * A window whose web process crashed or stopped responding was reloaded at Home (#807). Handed
+ * over once: the main window shows it. Always null off Linux.
+ */
+export type WebRecovery = { reason: 'crashed' | 'unresponsive'; window: string };
+export const takeWebRecovery = () => invoke<WebRecovery | null>('take_web_recovery');
+/** A recovery happened while this window lived (the mini player's): take it. */
+export const onWebRecovered = (cb: () => void): Promise<UnlistenFn> =>
+	listen('web-recovered', () => cb());
 /** ...and those of a second launch while this one runs. */
 export const onOpenLink = (cb: (args: string[]) => void): Promise<UnlistenFn> =>
 	listen<string[]>('open-link', (e) => cb(e.payload));
@@ -1305,9 +1361,12 @@ export interface LyricLine {
 	romanized?: string;
 	romanized_words?: LyricWord[];
 	/** Which singer: `v1`, `v2`, ... and `v1000` for everyone together. A second singer's lines
-	 *  sit on the opposite side (`lyricvoices.ts`). */
+	 *  sit on the opposite side (`lyricvoices.ts`), named by `Lyrics.singers`. */
 	agent?: string;
 }
+/** Singers' names by the `agent` their lines carry (`{ v1: 'Lady Gaga' }`). A singer with no name
+ *  has no entry. */
+export type Singers = Record<string, string>;
 export interface Lyrics {
 	/** Attribution for the panel footer ("LRCLIB", "Source: Musixmatch", …). */
 	source: string;
@@ -1326,6 +1385,9 @@ export interface Lyrics {
 	authors?: string[];
 	/** The provider Limusic mirrored the lyric from ("Boidu"). Absent everywhere else. */
 	via?: string;
+	/** Limusic's names for the singers (#768): one goes above the first line of each turn.
+	 *  Absent when it names nobody, and from every other source. */
+	singers?: Singers;
 }
 // A type, not an interface: `invoke` takes a record, and only a type alias is assignable to one.
 export type LyricsTrack = {
@@ -1454,6 +1516,10 @@ export interface LimusicSubmission {
 	album?: string;
 	duration?: number;
 	base_revision: number | null;
+	/** `{}` for no names. Absent (a draft from before names) keeps the live lyric's. */
+	singers?: Singers;
+	/** Marks the song as having no lyrics; `lines` is empty then. */
+	instrumental?: boolean;
 }
 export type LimusicSubmitted =
 	| { kind: 'published'; revision: number }
@@ -1502,6 +1568,8 @@ export interface LimusicRevision {
 	created_at: number;
 	/** The submitted lines, ready for `LyricsView`'s `preview`. */
 	lyrics: Lyrics | null;
+	/** It marks the song as having no lyrics (`lyrics` is null then). */
+	instrumental: boolean;
 	/** The author's revisions that went live, and those a reviewer rejected. Absent for mirrored ones. */
 	author_record: { approved: number; rejected: number } | null;
 }
@@ -1525,8 +1593,18 @@ export const limusicReview = (
 	verdict: 'approve' | 'reject',
 	reason?: string,
 	/** With an approval of a pending revision: the reviewer's fix, live in place of what was sent. */
-	lines?: LyricLine[]
-) => invoke<string>('limusic_review', { revision, videoId, verdict, reason: reason ?? null, lines: lines ?? null });
+	lines?: LyricLine[],
+	/** The fix's names, with `lines` only. Absent keeps the author's. */
+	singers?: Singers
+) =>
+	invoke<string>('limusic_review', {
+		revision,
+		videoId,
+		verdict,
+		reason: reason ?? null,
+		lines: lines ?? null,
+		singers: singers ?? null
+	});
 /** A reviewer turned down my latest version of a song, and nothing went live after it. */
 export interface LimusicRejection {
 	/** That version, which `limusicReviewRevision` still returns to its author. */
@@ -1735,6 +1813,10 @@ export interface LtState {
 	defaultServerUrl: string;
 	/** Host: join requests are approved without asking. A saved preference. */
 	autoAdmit: boolean;
+	/** Host: guests may play, pause, skip, seek and edit the queue. A saved preference. */
+	allowGuests: boolean;
+	/** The room's host lets guests control it: a guest's controls and queue edits go to the host. */
+	guestControl: boolean;
 	users: LtUser[];
 	currentTrack: LtTrack | null;
 	queue: LtTrack[];
@@ -1745,6 +1827,7 @@ export interface LtState {
 export const ltGetState = () => invoke<LtState>('lt_get_state');
 export const ltSetServerUrl = (url: string) => invoke<void>('lt_set_server_url', { url });
 export const ltSetAutoAdmit = (on: boolean) => invoke<void>('lt_set_auto_admit', { on });
+export const ltSetAllowGuests = (on: boolean) => invoke<void>('lt_set_allow_guests', { on });
 export const ltCreateRoom = (username: string) => invoke<void>('lt_create_room', { username });
 export const ltJoinRoom = (code: string, username: string) =>
 	invoke<void>('lt_join_room', { code, username });

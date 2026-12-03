@@ -74,10 +74,17 @@ pub struct AppState {
     pub lt: Arc<LtSession>,
     // Serialize effect commands with the room's tempo reset, including requests already pending.
     playback_effects: Mutex<()>,
+    /// Crossfade held off for this session: the lyric editor (while open) or /review (while its
+    /// song plays) needs the song's last seconds, and a fade swaps to the next one before them
+    /// (#694). Read by [`Self::apply_crossfade`]; the setting itself is never written.
+    crossfade_hold: AtomicBool,
+    /// One [`Self::apply_crossfade`] at a time. Each reads its inputs (the hold, the room, the
+    /// setting) inside its turn, so the last one to write is also the last one to read.
+    crossfade_apply: Mutex<()>,
     /// Device link: the phone as a remote, and Continue here (`crate::devicelink`).
     pub link: Arc<LinkSession>,
     /// mpv's on-disk audio cache dir (context/14) — wiped by the settings "Clear caches" action.
-    cache_dir: std::path::PathBuf,
+    pub(crate) cache_dir: std::path::PathBuf,
     /// OS media integration (MPRIS/SMTC/NowPlaying). `None` if it failed to init. context/16.
     media: Option<MediaHandle>,
     /// Discord rich presence. Fed the same track/playback changes as `media`; gated on the
@@ -174,6 +181,15 @@ pub struct AppState {
     auth: tokio::sync::Mutex<()>,
     /// Serializes concurrent source reloads and lookahead priming.
     reload_mutex: tokio::sync::Mutex<()>,
+    /// One turn per video id being resolved ([`resolve_turn`]). Several things prime the next
+    /// track at the same moment (a track start, the autoplay extension, a playlist fill, the
+    /// shuffle top-up), and each used to send its own `/player` for it, two or three per skip.
+    resolving: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The generation of the `start_current` still resolving or loading its track, 0 when none
+    /// ([`LoadInFlight`]). While it equals `generation`, the queue points at a track mpv has not
+    /// loaded yet and mpv's file is the one the queue left: its end, its failure and anything
+    /// appended behind it are not the queue's.
+    loading: AtomicU64,
 }
 
 /// Repeat mode for the queue. Serialized lowercase for the UI + `queue_json`.
@@ -359,6 +375,12 @@ struct QueueState {
     /// Dynamic shuffle: shuffle, plus suggestions off the playlist's radio lined up between its
     /// tracks ([`interleave_suggestions`]). Only ever true while `shuffle_orig` is `Some`.
     dynamic: bool,
+    /// Listen Together guest: the host's shuffle, for the button only (#603). A guest's own
+    /// queue never shuffles.
+    room_shuffle: bool,
+    /// Listen Together guest: the repeat this user had before the room's replaced it, put back
+    /// on leaving.
+    own_repeat: Option<RepeatMode>,
     /// The queue (`epoch`) a suggestion fetch is out for, so a track start doesn't send a second.
     suggest_inflight: Option<u64>,
     /// The anchor whose radio page had nothing new for this queue (`epoch`, video id). Asking again
@@ -457,6 +479,29 @@ struct PrevContext {
 }
 
 impl QueueState {
+    /// Forget the primed next track and its karaoke marks, so an EOF loads it explicitly instead
+    /// of trusting a preload that is gone. True if one was primed (the caller clears the player).
+    fn forget_lookahead(&mut self) -> bool {
+        let primed = self.lookahead_loaded.take().is_some();
+        self.lookahead_is_karaoke = false;
+        self.lookahead_karaoke_model = None;
+        primed
+    }
+
+    /// A `load` just replaced mpv's playlist with the current track: nothing is primed behind it,
+    /// and the karaoke slots name only it.
+    fn loaded(&mut self, cur: crate::karaoke::PrepareRequest) {
+        self.forget_lookahead();
+        self.karaoke_cur = Some(cur);
+        self.karaoke_next = None;
+        self.karaoke_next2 = None;
+    }
+
+    /// What the shuffle button shows.
+    fn shows_shuffle(&self) -> bool {
+        self.shuffle_orig.is_some() || self.room_shuffle
+    }
+
     /// Take one row out of the queue, and its copy out of the pre-shuffle snapshot, or turning
     /// shuffle off rebuilds the queue with it back in. Matched whole, so of two copies of a song
     /// (two playlist rows, different `set_video_id`) the right one goes. Never by video id alone:
@@ -687,8 +732,12 @@ impl AppState {
             lastfm,
             queue: Mutex::new(QueueState::default()),
             playback_effects: Mutex::new(()),
+            crossfade_hold: AtomicBool::new(false),
+            crossfade_apply: Mutex::new(()),
             auth: tokio::sync::Mutex::default(),
             reload_mutex: tokio::sync::Mutex::default(),
+            resolving: Default::default(),
+            loading: AtomicU64::new(0),
             history_pinged: AtomicBool::new(false),
             listen: std::sync::Mutex::default(),
             watch: std::sync::Mutex::new(Watch::new(String::new(), std::time::Instant::now())),
@@ -1404,7 +1453,7 @@ impl AppState {
 
     /// `is_upload` comes off the queue row, never off `/player`: the response that has to be
     /// handled here (LOGIN_REQUIRED) carries no `videoDetails` to read it from. Issue #71.
-    async fn resolve(
+    pub(crate) async fn resolve(
         &self,
         video_id: &str,
         is_upload: bool,
@@ -1425,6 +1474,10 @@ impl AppState {
         if let Some(data) = crate::downloads::offline_playback_data(self, video_id) {
             return Ok(data);
         }
+        // Callers asking for the same id at once take turns, and every turn after the first finds
+        // the first one's URL in the cache just below instead of asking YouTube again.
+        let turn = resolve_turn(&self.resolving, video_id);
+        let _turn = turn.lock().await;
         // Latency cache first (context/11) — honor expiry, never a source of truth.
         //
         // The URL has to outlive the *track*, not just the load. googlevideo keeps serving a
@@ -1464,7 +1517,8 @@ impl AppState {
                     watchtime_url: c.watchtime_url,
                 }),
                 title: None,
-                artists: None,
+                // Cached too: it repairs a queue row that came without an artist (#779).
+                artists: c.artists,
                 duration: None,
                 thumbnail: None,
                 // Cached alongside the URL: a hit skips `/player`, so without it a replay inside
@@ -1505,6 +1559,7 @@ impl AppState {
                         .as_ref()
                         .and_then(|p| p.watchtime_url.clone()),
                     client: Some(data.stream_client.clone()),
+                    artists: data.artists.clone(),
                 },
                 now,
             );
@@ -1603,6 +1658,7 @@ impl AppState {
                         // "Save to library" toggle: a search row comes from an anonymous request
                         // and has no account to carry one for (#680).
                         adopt_twin(have, &item);
+                        adopt_year(have, &item);
                         have.album = have.album.take().or(item.album);
                         have.library = have.library.take().or(item.library);
                     }
@@ -2039,7 +2095,21 @@ impl AppState {
             return;
         }
         if self.lt.is_guest().await {
-            return; // guest playback is host-driven
+            // Guest playback is host-driven: the host's app runs it if the room allows (#603).
+            let playing = self.is_playing.load(Ordering::Relaxed);
+            let action = if playing { RemoteAction::Pause } else { RemoteAction::Play };
+            if self.lt.guest_control(action).await {
+                // Shown at once; the host's broadcast moves this player within a round trip. If
+                // it never comes (the host dropped off), the real state goes back up.
+                let _ = self.app.emit("playback-state", if playing { "paused" } else { "playing" });
+                let me = self.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    let playing = me.is_playing.load(Ordering::Relaxed);
+                    me.emit_own("playback-state", if playing { "playing" } else { "paused" });
+                });
+            }
+            return;
         }
         if self.player.is_idle() {
             let (idx, has_items) = {
@@ -2071,6 +2141,11 @@ impl AppState {
             return;
         }
         if self.lt.is_guest().await {
+            if let Some((index, id)) = self.lt_wire_row(index).await {
+                if self.lt.guest_control(RemoteAction::PlayIndex { index, id }).await {
+                    return;
+                }
+            }
             self.emit_guest_hint(); // guest playback is host-driven
             return;
         }
@@ -2209,6 +2284,13 @@ impl AppState {
         }
         let (has_next, primed) = {
             let mut q = self.queue.lock().await;
+            // The file that ended is the one the queue left: advancing would skip the track being
+            // loaded, which `start_current` starts when it is ready. mpv has nothing after the old
+            // file (`start_current` cleared it), so it sits idle until then.
+            if self.current_loading() {
+                tracing::info!("track ended while the next one loads, waiting for it");
+                return;
+            }
             match next_index(q.items.len(), q.current, q.repeat) {
                 Some(next) => {
                     let primed = q.lookahead_loaded == Some(next);
@@ -2343,6 +2425,12 @@ impl AppState {
     /// PoToken-enforced/niche videos playable — before giving up and advancing the queue.
     /// Returns true when the track was retried (so the caller can skip the error toast).
     pub async fn on_track_failed(self: &std::sync::Arc<Self>) -> bool {
+        // The file that failed is the one the user moved off, not the track the queue points at
+        // and `start_current` is still loading: nothing to evict, mark or retry, and no toast.
+        if self.current_loading() {
+            tracing::info!("track failed while the next one loads, ignored");
+            return true;
+        }
         let (video_id, client, already_retried) = {
             let q = self.queue.lock().await;
             let vid = q.items.get(q.current).map(|i| i.video_id.clone());
@@ -2444,9 +2532,25 @@ impl AppState {
         self.db.evict_stream(&video_id);
     }
 
+    /// Whether a `start_current` for the current generation is still resolving or loading
+    /// ([`Self::loading`]).
+    fn current_loading(&self) -> bool {
+        loading_current(self.loading.load(Ordering::SeqCst), self.generation.load(Ordering::SeqCst))
+    }
+
     /// Resolve + load the current track into mpv (replace). Returns false if resolve failed or the
     /// request was superseded.
     async fn start_current(self: &std::sync::Arc<Self>, gen: u64) -> bool {
+        if self.generation.load(Ordering::SeqCst) != gen {
+            return false; // user moved on
+        }
+        let pending = LoadInFlight::new(&self.loading, gen);
+        // The old track's next is not the new one's. Dropped now rather than at the load, so that
+        // if the old track ends during the resolve mpv goes idle instead of starting it, and with
+        // crossfade on no fade into it begins (`playlist-clear` keeps the playing file and
+        // `drop_preload(false)` leaves a fade already running alone). The load replaces the
+        // playlist anyway.
+        let _ = self.player.clear_playlist();
         // Resolve the current track, auto-skipping any that no client can play (dead / region-locked
         // videos — context/06 "no client could resolve") instead of stalling the queue on them.
         // Bounded: each failure advances current by one, so the loop terminates at the queue tail.
@@ -2527,6 +2631,8 @@ impl AppState {
                 }
             }
         };
+        // Held across the load, as `enqueue_lookahead` holds it for its enqueue and record.
+        let load_guard = self.reload_mutex.lock().await;
         if self.generation.load(Ordering::SeqCst) != gen {
             return false; // user moved on
         }
@@ -2553,7 +2659,9 @@ impl AppState {
         );
         let play_u = self.play_url(PinSlot::Current, &item.video_id, &stream_url);
         let is_karaoke = play_u != stream_url;
-        // `load` replaces mpv's playlist: nothing is queued next any more.
+        // `load` replaces mpv's playlist: nothing is queued next any more. A marker left behind
+        // the old track must not outlive the playlist this load wipes, hence the guard (the one
+        // `enqueue_lookahead` records under) and `loaded` right after it.
         self.unpin_karaoke(PinSlot::Next);
         if let Some(engine) = self.karaoke_engine() {
             engine.set_playing_stream(None);
@@ -2568,6 +2676,9 @@ impl AppState {
             self.emit_error(&item.video_id, &e.to_string());
             return false;
         }
+        self.queue.lock().await.loaded(req);
+        drop(pending);
+        drop(load_guard);
         // Where mpv starts, from now on: its first tick comes after the unpause, and that pause
         // flag's Play (`lt_on_play_state`) reads this. Left at the last track's position, a Continue
         // here told the device link the music was back where this desktop last stopped, and the
@@ -2594,9 +2705,6 @@ impl AppState {
             let mut q = self.queue.lock().await;
             q.current_client = Some(data.stream_client.clone());
             q.current_loudness_db = data.loudness_db;
-            q.karaoke_cur = Some(req);
-            q.karaoke_next = None;
-            q.karaoke_next2 = None;
             let engine_model = self.karaoke_engine().map(|e| e.model());
             q.current_is_karaoke = is_karaoke;
             q.current_karaoke_model = if is_karaoke { engine_model } else { None };
@@ -2817,6 +2925,12 @@ impl AppState {
         if self.generation.load(Ordering::SeqCst) != gen {
             return;
         }
+        // The track this would go behind is still loading. mpv holds the old one, and an entry
+        // appended or preloaded behind it would start or fade in if the old one ends first. Every
+        // `start_current` caller primes again once it returns true.
+        if self.current_loading() {
+            return;
+        }
         let mut q = self.queue.lock().await;
         // The queue can change under a resolve (a guest add inserts at current+1) — enqueueing
         // then would gaplessly play the wrong song. Verify the slot still holds the same track.
@@ -2847,6 +2961,13 @@ impl AppState {
             return;
         }
         let url = self.play_url(PinSlot::Next, next_video, &stream_url);
+        // A recording's HLS audio (#802) neither, unless crossfade preloads it
+        // (`Player::can_enqueue`). Asked of what will play: a ready instrumental is a file.
+        if !self.player.can_enqueue(&url) {
+            tracing::debug!(index = next_idx, "next track is a playlist, not primed");
+            self.unpin_karaoke(PinSlot::Next);
+            return;
+        }
         let is_karaoke = url != stream_url;
         if self.player.current_path().as_deref() == Some(&url) {
             return;
@@ -2889,7 +3010,7 @@ impl AppState {
     /// [`loudness_gain`] for one track, honouring the `normalize_volume` setting. Off means mpv
     /// gets no `af` at all, so the master plays exactly as mastered: no attenuation, no boost and
     /// no limiter (#298). Every load path routes through here, so the switch cannot half-apply.
-    fn track_gain(&self, loudness_db: Option<f64>) -> Option<f64> {
+    pub(crate) fn track_gain(&self, loudness_db: Option<f64>) -> Option<f64> {
         (self.db.get_setting("normalize_volume").as_deref() != Some("false"))
             .then(|| loudness_gain(loudness_db))
             .flatten()
@@ -3564,6 +3685,7 @@ impl AppState {
                     let rows = q.items.iter_mut().chain(q.shuffle_orig.iter_mut().flatten());
                     for item in rows.filter(|i| i.video_id == video_id) {
                         learned |= adopt_twin(item, seed);
+                        learned |= adopt_year(item, seed);
                     }
                     learned
                 };
@@ -3650,14 +3772,32 @@ impl AppState {
                     q.paired.1.extend(item.counterpart.clone());
                 }
                 let rows = q.items.iter_mut().chain(q.shuffle_orig.iter_mut().flatten());
-                adopt_playlist_twins(rows, &next.items)
+                let twins = adopt_playlist_twins(rows, &next.items);
+                // Playlist rows carry no year; this reply's rows do, for the window it covers (#664).
+                // A row holding the video twin takes its song's year; its own id still wins.
+                let mut by_id: std::collections::HashMap<&str, &SongItem> =
+                    next.items.iter().map(|i| (i.video_id.as_str(), i)).collect();
+                for i in &next.items {
+                    if let Some(twin) = &i.counterpart {
+                        by_id.entry(twin.as_str()).or_insert(i);
+                    }
+                }
+                let mut years = false;
+                for row in q.items.iter_mut().chain(q.shuffle_orig.iter_mut().flatten()) {
+                    if let Some(from) = by_id.get(row.video_id.as_str()) {
+                        years |= adopt_year(row, from);
+                    }
+                }
+                (twins, years)
             };
-            if !learned {
+            let (learned, years) = learned;
+            if !learned && !years {
                 return;
             }
             // Rows still to come take the version "Play the video first" picks, as album rows do.
             // Only with music videos on: off, a video the user put in a playlist stays what it was.
-            let moved = me.db.get_setting("music_videos").as_deref() == Some("true")
+            let moved = learned
+                && me.db.get_setting("music_videos").as_deref() == Some("true")
                 && me.apply_version_preference().await;
             if !moved {
                 me.emit_queue().await;
@@ -3806,7 +3946,7 @@ impl AppState {
         }
         #[cfg(target_os = "windows")]
         crate::taskbar::set_playing(&self.app, playing);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         crate::inhibit::set_playing(playing);
         if let Some(d) = &self.discord {
             d.set_playing(playing);
@@ -3931,6 +4071,9 @@ impl AppState {
         if self.link_route(|_| Some(RemoteAction::Next)) {
             return;
         }
+        if self.lt.guest_control(RemoteAction::Next).await {
+            return;
+        }
         self.next_in_queue_local().await;
     }
 
@@ -3966,6 +4109,10 @@ impl AppState {
     /// which is where they get the host-only hint.
     pub async fn prev_in_queue(self: &std::sync::Arc<Self>) {
         if self.link_route(|_| Some(RemoteAction::Previous)) {
+            return;
+        }
+        // The host's position decides between rewinding and stepping back.
+        if self.lt.guest_control(RemoteAction::Previous).await {
             return;
         }
         if self.current_position() > PREV_REWIND_SECS && !self.lt.is_guest().await {
@@ -4033,7 +4180,7 @@ impl AppState {
         let payload = if unchanged {
             serde_json::json!({
                 "currentIndex": q.current,
-                "shuffle": q.shuffle_orig.is_some(),
+                "shuffle": q.shows_shuffle(),
                 "dynamic": q.dynamic,
                 "repeat": q.repeat,
                 "sourceName": &q.source_name,
@@ -4048,7 +4195,7 @@ impl AppState {
             serde_json::json!({
                 "items": &q.items,
                 "currentIndex": q.current,
-                "shuffle": q.shuffle_orig.is_some(),
+                "shuffle": q.shows_shuffle(),
                 "dynamic": q.dynamic,
                 "repeat": q.repeat,
                 "sourceName": &q.source_name,
@@ -4128,7 +4275,7 @@ impl AppState {
         serde_json::json!({
             "items": &q.items,
             "currentIndex": q.current,
-            "shuffle": q.shuffle_orig.is_some(),
+            "shuffle": q.shows_shuffle(),
             "dynamic": q.dynamic,
             "repeat": q.repeat,
             "sourceName": &q.source_name,
@@ -4945,11 +5092,28 @@ impl AppState {
             // sends one too, which is why `apply_crossfade` re-reads the role instead of
             // assuming this means the room is over.
             SyncCommand::Release => {
-                self.apply_crossfade().await;
+                let left = !self.lt.in_room().await;
+                {
+                    let mut q = self.queue.lock().await;
+                    q.room_shuffle = false;
+                    // A promoted guest keeps the room's repeat, which it plays on with.
+                    if let Some(own) = q.own_repeat.take().filter(|_| left) {
+                        q.repeat = own;
+                        let _ = self.player.set_loop_file(own == RepeatMode::One);
+                    }
+                }
+                self.emit_queue().await;
                 // Guests never prime, so whoever stops being one (promoted, or out of the room)
                 // has no gapless next track, and a new host's first track change would otherwise
-                // be a reload with a gap.
-                self.prime_lookahead(self.generation.load(Ordering::SeqCst)).await;
+                // be a reload with a gap. A crossfade flip already primes; priming again here
+                // would run two at once (`resolve` has no in flight dedupe).
+                if !self.apply_crossfade().await {
+                    self.prime_lookahead(self.generation.load(Ordering::SeqCst)).await;
+                }
+                // A new host's shuffle and repeat, which the guests still show as the last one's.
+                if self.lt.is_host().await {
+                    self.lt_broadcast_queue().await;
+                }
             }
             SyncCommand::ApplyState(state) => {
                 self.apply_crossfade().await;
@@ -4967,16 +5131,23 @@ impl AppState {
             SyncCommand::Play { position_ms } => self.lt_apply_play(position_ms).await,
             SyncCommand::Pause { position_ms } => self.lt_apply_pause(position_ms).await,
             SyncCommand::Seek { position_ms } => {
-                let _ = self.player.seek(position_ms as f64 / 1000.0);
+                let target = position_ms as f64 / 1000.0;
+                // Already there when this guest's own seek started it (`user_seek`).
+                if (self.current_position() - target).abs() > 0.35 {
+                    let _ = self.player.seek(target);
+                }
             }
             SyncCommand::SyncQueue { queue } => self.lt_mirror_queue(queue).await,
+            SyncCommand::Modes { shuffle, repeat } => self.lt_apply_modes(shuffle, &repeat).await,
             SyncCommand::GuestAdd { track } => self.lt_enqueue_track(track).await,
+            SyncCommand::GuestControl(action) => self.lt_guest_control(action).await,
         }
     }
 
     /// Guest: apply a full room-state snapshot (join / reconnect / re-sync). If the current track is
     /// already loaded, just correct the position + play state (no reload blip); otherwise load it.
     async fn lt_apply_state(&self, state: listen_protocol::RoomState) {
+        self.lt_apply_modes(state.shuffle, &state.repeat).await;
         let Some(track) = state.current_track else {
             // The host isn't playing anything yet. Whatever the guest had on would otherwise keep
             // going, with every transport control locked while they're in the room.
@@ -5169,12 +5340,13 @@ impl AppState {
         if !lt_host && !self.link.linked() {
             return;
         }
-        let Some(p) = self.current_change_track(position_ms, playing).await else { return };
+        let Some(mut p) = self.current_change_track(position_ms, playing).await else { return };
         if self.link.publish(p.clone()) == Publish::Sent {
             self.link_publish_volume();
             self.link_publish_status().await;
         }
         if lt_host {
+            self.lt_stamp_modes(&mut p).await;
             self.lt.broadcast_playback(p).await;
         }
     }
@@ -5235,7 +5407,8 @@ impl AppState {
         self.link.publish(v);
     }
 
-    /// Put the user's crossfade setting on the player, unless we are in a Listen Together room.
+    /// Put the user's crossfade setting on the player, unless we are in a Listen Together room or
+    /// a lyrics page holds it off.
     ///
     /// Crossfading is two decks overlapping; the sync protocol carries one track and one position,
     /// so there is no way to tell a guest that a transition is under way. A host who fades sends
@@ -5244,12 +5417,62 @@ impl AppState {
     /// changes while the host is still hearing the last one. Suspend it for the length of the room
     /// and put the setting back on the way out; nothing in the database is touched.
     ///
+    /// The lyric editor and /review suspend it the same way, through [`Self::crossfade_hold`]
+    /// (#694): a fade starts the next song in the last seconds, where the last lines are.
+    ///
     /// Every writer of the player's crossfade routes through here (startup is the exception: no
-    /// room can exist yet), or turning the setting on from Settings mid-room would put the fade
-    /// straight back. Per `Player::set_crossfade`, this takes effect from the next transition.
-    pub async fn apply_crossfade(&self) {
-        let secs = if self.lt.in_room().await { None } else { saved_crossfade(&self.db) };
-        self.player.set_crossfade(secs);
+    /// room or page can exist yet), or turning the setting on from Settings mid-room would put the
+    /// fade straight back. Per `Player::set_crossfade`, this takes effect from the next transition.
+    ///
+    /// One apply at a time ([`Self::crossfade_apply`]), with the inputs read inside that turn, so
+    /// a hold, a release and a room change landing together cannot leave a stale value last. The
+    /// mode itself only changes under the queue lock, together with forgetting the primed track:
+    /// `on_track_ended` and `enqueue_lookahead` read it under that lock, so neither ever sees the
+    /// new mode with a lookahead primed for the old one. Never call this with the queue lock held.
+    /// Lock order: `crossfade_apply`, then `lt.inner` (released again), then `queue`.
+    ///
+    /// Returns true when crossfading turned on or off, in which case a re-prime is already on its
+    /// way (spawned: callers don't wait on a resolve).
+    pub async fn apply_crossfade(self: &Arc<Self>) -> bool {
+        let _turn = self.crossfade_apply.lock().await;
+        let held = self.crossfade_hold.load(Ordering::SeqCst) || self.lt.in_room().await;
+        let secs = if held { None } else { saved_crossfade(&self.db) };
+        // On a flip, the next track was primed (or refused) for the other mode. Turning it off
+        // drops the idle deck's preload while `lookahead_loaded` still names that track, so at
+        // EOF `on_track_ended` takes it as primed and trusts `is_idle()`, which can still read
+        // false right at EOF: nothing loads, and the new title sits over a silent player. Turning
+        // it on leaves an mpv append where a preload belongs (no fade), or nothing at all where
+        // `can_enqueue` refused the append (#802). Forget it and prime again in the new mode, the
+        // way the karaoke model switch does.
+        let gen = {
+            let mut q = self.queue.lock().await;
+            if !self.player.set_crossfade(secs) {
+                return false;
+            }
+            if q.forget_lookahead() {
+                let _ = self.player.clear_playlist();
+            }
+            self.generation.load(Ordering::SeqCst)
+        };
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move { me.prime_lookahead(gen).await });
+        true
+    }
+
+    /// The lyric editor's or /review's hold on crossfade (#694). Session only.
+    pub async fn set_crossfade_hold(self: &Arc<Self>, on: bool) {
+        self.crossfade_hold.store(on, Ordering::SeqCst);
+        self.apply_crossfade().await;
+    }
+
+    /// Drop the hold when the main webview starts a new document. A full reload (devtools, a Vite
+    /// full reload) runs none of the page's Svelte cleanup, so its release never comes. The store
+    /// is synchronous, so a hold the new document sends later wins.
+    pub fn drop_crossfade_hold(self: &Arc<Self>) {
+        if self.crossfade_hold.swap(false, Ordering::SeqCst) {
+            let me = self.clone();
+            tauri::async_runtime::spawn(async move { me.apply_crossfade().await });
+        }
     }
 
     /// Host: seed a freshly-created room with whatever we're currently playing.
@@ -5283,7 +5506,8 @@ impl AppState {
         }
     }
 
-    /// User seek from the UI. Blocked for guests; broadcast for host.
+    /// User seek from the UI. Broadcast for the host; a guest's goes to the host when the room
+    /// lets guests control it, and is dropped otherwise.
     pub async fn user_seek(&self, position: f64) -> Result<(), String> {
         let position_ms = (position.max(0.0) * 1000.0) as i64;
         if self.link_route(|_| Some(RemoteAction::Seek { position_ms })) {
@@ -5293,7 +5517,16 @@ impl AppState {
             return Ok(());
         }
         if self.lt.is_guest().await {
-            return Ok(()); // guests can't scrub — the host controls the timeline
+            // The host controls the timeline. A room that lets guests seek gets it at once here
+            // too, so the bar doesn't jump back while the host's broadcast is on its way; that
+            // broadcast then finds this player already there (`SyncCommand::Seek`).
+            if self.lt.guest_control(RemoteAction::Seek { position_ms }).await
+                && !self.player.is_idle()
+            {
+                self.player.seek(position).map_err(|e| e.to_string())?;
+                self.latest_position.store(position.to_bits(), Ordering::SeqCst);
+            }
+            return Ok(());
         }
         if self.player.is_idle() {
             // Nothing loaded to seek, as with a track restored at launch: move where it will
@@ -5316,7 +5549,8 @@ impl AppState {
     /// The shuffle button: off, shuffle, dynamic shuffle, off again. Dynamic is skipped where the
     /// queue has no playlist radio to draw suggestions from ([`QueueState::dynamic_allowed`]).
     /// For another linked device it is on and off only (`SetShuffle`), though its status shows
-    /// dynamic. Guests: host-only hint.
+    /// dynamic. A guest's goes to the host as on or off, like the link's, when the room allows
+    /// it, else the host-only hint.
     pub async fn toggle_shuffle(self: &std::sync::Arc<Self>) {
         if self.link_route(|v| {
             Some(RemoteAction::SetShuffle { on: !v.status.as_ref().is_some_and(|s| s.shuffle) })
@@ -5355,7 +5589,13 @@ impl AppState {
         next: impl FnOnce(Shuffle, bool) -> Shuffle,
     ) {
         if self.lt.is_guest().await {
-            self.emit_guest_hint();
+            // To the host when the room allows it (#603); the button follows its broadcast.
+            let shown =
+                if self.queue.lock().await.room_shuffle { Shuffle::On } else { Shuffle::Off };
+            let on = next(shown, false) != Shuffle::Off;
+            if !self.lt.guest_control(RemoteAction::SetShuffle { on }).await {
+                self.emit_guest_hint();
+            }
             return;
         }
         let whole = self.shuffle_whole_queue();
@@ -5395,7 +5635,8 @@ impl AppState {
     }
 
     /// Set the repeat mode. Repeat-one is enforced by mpv's `loop-file` (seamless, no end-file
-    /// event); all/off live in the queue-advance logic (`next_index`). Guests: host-only hint.
+    /// event); all/off live in the queue-advance logic (`next_index`). A guest's goes to the host
+    /// when the room allows it, else the host-only hint.
     pub async fn set_repeat(self: &std::sync::Arc<Self>, mode: RepeatMode) {
         if self.link_route(|_| {
             let mode = serde_json::to_value(mode).ok()?.as_str()?.to_string();
@@ -5424,7 +5665,16 @@ impl AppState {
         next: impl FnOnce(RepeatMode) -> RepeatMode,
     ) {
         if self.lt.is_guest().await {
-            self.emit_guest_hint();
+            // To the host when the room allows it (#603); the button follows its broadcast.
+            let mode = next(self.queue.lock().await.repeat);
+            let mode = serde_json::to_value(mode).ok().and_then(|v| v.as_str().map(str::to_string));
+            let sent = match mode {
+                Some(mode) => self.lt.guest_control(RemoteAction::SetRepeat { mode }).await,
+                None => false,
+            };
+            if !sent {
+                self.emit_guest_hint();
+            }
             return;
         }
         {
@@ -5436,6 +5686,9 @@ impl AppState {
         self.persist_queue().await;
         // Repeat-all newly on while playing the last track: the wrap target needs priming.
         self.prime_lookahead(self.generation.load(Ordering::SeqCst)).await;
+        if self.lt.is_host().await {
+            self.lt_broadcast_queue().await; // carries it to the guests' buttons
+        }
     }
 
     /// "Play next" from a ⋯ menu: the tracks land at the "up next" boundary — right after the
@@ -5639,13 +5892,18 @@ impl AppState {
     }
 
     /// Remove an upcoming track from the queue (host's ✕ on guest adds; also plain local queue
-    /// editing outside a session). The currently playing index can't be removed; guests can't
-    /// remove anything (add-only).
+    /// editing outside a session). The currently playing index can't be removed; a guest's
+    /// removal goes to the host when the room lets guests control it, and is dropped otherwise.
     pub async fn remove_from_queue(self: &std::sync::Arc<Self>, index: usize) {
         if self.link_route(|v| {
             remote_row(v, index).map(|(index, id)| RemoteAction::Remove { index, id })
         }) {
             return;
+        }
+        if let Some((index, id)) = self.lt_wire_row(index).await.filter(|(i, _)| *i > 0) {
+            if self.lt.guest_control(RemoteAction::Remove { index, id }).await {
+                return;
+            }
         }
         self.remove_from_queue_local(index).await;
     }
@@ -5719,7 +5977,10 @@ impl AppState {
         }
         // After the purge, so the skip cannot land on another blocked track.
         if playing_blocked && !self.player.is_idle() {
-            self.next_in_queue_local().await;
+            // A guest's skip would be the whole room's (#603); theirs only stops here.
+            if !self.lt.is_guest().await {
+                self.next_in_queue_local().await;
+            }
             // The purge can empty the tail: with repeat off and autoplay dead there is nothing to
             // advance into, and `next_in_queue` leaves the blocked track playing. Pausing is the
             // honest end of a queue that now holds nobody the user still wants to hear.
@@ -5743,7 +6004,8 @@ impl AppState {
 
     /// Drag-to-reorder in the queue panel: take the track at `from` and drop it at `to`. Only
     /// upcoming tracks move, and only among themselves — the playing track and the history stay
-    /// where they are (both indices are clamped past `current`). Guests own no queue.
+    /// where they are (both indices are clamped past `current`). A guest's goes to the host when
+    /// the room lets guests control it.
     ///
     /// ponytail: the other markers stay. A playlist track dragged in among the manual adds is still
     /// a playlist track, so Clear queue leaves it. Adopt-the-block-you-land-in only if that reads
@@ -5756,6 +6018,12 @@ impl AppState {
             return;
         }
         if self.lt.is_guest().await {
+            let current = self.queue.lock().await.current;
+            if let (Some(from), Some(to)) =
+                (from.checked_sub(current).filter(|&i| i > 0), to.checked_sub(current))
+            {
+                self.lt.guest_control(RemoteAction::Move { from, to }).await;
+            }
             return;
         }
         let stale_lookahead = {
@@ -5854,8 +6122,17 @@ impl AppState {
         p.queue = Some(queue);
         self.link.publish(p.clone());
         if lt_host {
+            self.lt_stamp_modes(&mut p).await;
             self.lt.broadcast_playback(p).await;
         }
+    }
+
+    /// Host: put our shuffle and repeat on a room broadcast, for the guests' buttons (#603). Not
+    /// on the device link's copy: its status carries them already.
+    async fn lt_stamp_modes(&self, p: &mut Playback) {
+        let q = self.queue.lock().await;
+        p.shuffle = Some(q.shuffle_orig.is_some());
+        p.repeat = serde_json::to_value(q.repeat).ok().and_then(|v| v.as_str().map(str::to_string));
     }
 
     // --- Device link (crate::devicelink) ------------------------------------------------------
@@ -6134,6 +6411,56 @@ impl AppState {
         }
     }
 
+    /// Host: run a guest's control (#603) the way the host's own click runs, so the broadcast that
+    /// follows is the usual one and the host stays the room's only clock.
+    async fn lt_guest_control(self: &std::sync::Arc<Self>, action: RemoteAction) {
+        let row = |index, id: Option<String>| async move {
+            let q = self.queue.lock().await;
+            guest_row(&q.items, q.current, index, id.as_deref())
+        };
+        match action {
+            RemoteAction::PlayIndex { index, id } => {
+                if let Some(i) = row(index, Some(id)).await {
+                    self.play_index(i).await;
+                }
+            }
+            RemoteAction::Remove { index, id } => {
+                if let Some(i) = row(index, Some(id)).await {
+                    self.remove_from_queue_local(i).await;
+                }
+            }
+            RemoteAction::Move { from, to } => {
+                if let (Some(from), Some(to)) = (row(from, None).await, row(to, None).await) {
+                    self.move_in_queue(from, to).await;
+                }
+            }
+            other => self.apply_link(LinkCommand::Remote(other)).await,
+        }
+    }
+
+    /// Guest: a row of this queue as the host counts it ([`guest_row`]), with its track. None for
+    /// a row before the playing one.
+    async fn lt_wire_row(&self, index: usize) -> Option<(usize, String)> {
+        let q = self.queue.lock().await;
+        Some((index.checked_sub(q.current)?, q.items.get(index)?.video_id.clone()))
+    }
+
+    /// Guest: show the host's shuffle and repeat (#603). Repeat one loops here too, as it does on
+    /// the host: the host's loop sends the room nothing, so this player would stop at the end.
+    async fn lt_apply_modes(&self, shuffle: bool, repeat: &str) {
+        {
+            let mut q = self.queue.lock().await;
+            q.room_shuffle = shuffle;
+            if q.own_repeat.is_none() {
+                q.own_repeat = Some(q.repeat);
+            }
+            q.repeat = serde_json::from_value(serde_json::Value::String(repeat.into()))
+                .unwrap_or(RepeatMode::Off);
+            let _ = self.player.set_loop_file(q.repeat == RepeatMode::One);
+        }
+        self.emit_queue().await;
+    }
+
     /// Guest: mirror the host's upcoming queue into the local one (everything after current), so
     /// the up-next panel reflects adds/removes the moment they happen.
     async fn lt_mirror_queue(&self, upcoming: Vec<Track>) {
@@ -6147,6 +6474,22 @@ impl AppState {
         }
         self.emit_queue().await;
     }
+}
+
+/// Host: the queue index of a row a guest names (#603). A guest's queue is the one it was sent
+/// (`current_change_track`): the playing track at 0, then the rows after it that may cross the
+/// wire, so a local file here is not counted. With `id` the row must hold that track; a queue that
+/// moved meanwhile is searched for it.
+fn guest_row(items: &[SongItem], current: usize, index: usize, id: Option<&str>) -> Option<usize> {
+    let at = match index {
+        0 => Some(current).filter(|&i| i < items.len()),
+        n => (current + 1..items.len())
+            .filter(|&i| crate::listentogether::shareable_id(&items[i].video_id))
+            .nth(n - 1),
+    };
+    let Some(id) = id else { return at };
+    at.filter(|&i| items[i].video_id == id)
+        .or_else(|| (current + 1..items.len()).find(|&i| items[i].video_id == id))
 }
 
 pub(crate) fn song_to_track(s: &SongItem) -> Track {
@@ -6315,6 +6658,7 @@ fn track_to_song(t: &Track) -> SongItem {
         artist_runs: Vec::new(),
         album: None,
         album_id: None,
+        year: None,
         duration: if t.duration_ms > 0 { Some(format_duration(t.duration_ms)) } else { None },
         play_count: None,
         thumbnail: t.thumbnail.clone(),
@@ -6552,6 +6896,32 @@ fn skip_reason(e: &ResolveError) -> &'static str {
         ResolveError::UploadUnavailable(_) | ResolveError::SignInRequired(_) => "sign-in needed",
         _ => "unavailable",
     }
+}
+
+/// Marks a `start_current` in [`AppState::loading`] from its first line until it loads or
+/// gives up. `fetch_max`: generations only grow, so a superseded call can't take the slot back.
+struct LoadInFlight<'a> {
+    slot: &'a AtomicU64,
+    gen: u64,
+}
+
+impl<'a> LoadInFlight<'a> {
+    fn new(slot: &'a AtomicU64, gen: u64) -> Self {
+        slot.fetch_max(gen, Ordering::SeqCst);
+        Self { slot, gen }
+    }
+}
+
+impl Drop for LoadInFlight<'_> {
+    fn drop(&mut self) {
+        // A newer load owns the slot now: leave it.
+        let _ = self.slot.compare_exchange(self.gen, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+/// Whether a `start_current` for the queue as it is now is still in flight.
+fn loading_current(loading: u64, generation: u64) -> bool {
+    loading != 0 && loading == generation
 }
 
 /// The queue index that plays after `current`, honoring repeat-all wrap. `None` at the tail
@@ -6913,6 +7283,16 @@ fn adopt_playlist_twins<'a>(
     changed
 }
 
+/// Take `from`'s release year when `into` has none: search, Home and playlist rows carry no year,
+/// a `/next` row for the same track does (#664). True when it changed.
+fn adopt_year(into: &mut SongItem, from: &SongItem) -> bool {
+    if into.year.is_some() || from.year.is_none() {
+        return false;
+    }
+    into.year = from.year.clone();
+    true
+}
+
 /// Take `from`'s twin, with its art and segments, when `into` has none, or fill in what `into`
 /// lacks for the same twin. True when anything changed.
 fn adopt_twin(into: &mut SongItem, from: &SongItem) -> bool {
@@ -7123,16 +7503,17 @@ pub fn native_video() -> bool {
 /// ffmpeg opens a stream with an open-ended `Range: bytes=X-`, which googlevideo throttles to ~2×
 /// realtime; the proxy re-issues it as bounded ranges, which are served at full speed, so both the
 /// first play and every seek start sooner. audioproxy.rs has the numbers and the kill-switch.
-fn mpv_stream_url(data: &PlaybackData) -> String {
+pub(crate) fn mpv_stream_url(data: &PlaybackData) -> String {
     // A user proxy reaches mpv as `http-proxy` (#241), and ffmpeg would send the loopback request
     // through it, and it cannot reach our 127.0.0.1, so audio would go silent. Hand mpv the
     // googlevideo URL instead and let the user's proxy carry it: no chunked proxy, but working
     // playback. Nothing else is lost, because the proxy's own upstream fetch already goes through
     // `http::client()`, which is proxied.
     //
-    // A live playlist (#424) goes direct too: the chunking proxy serves one byte-range file per
-    // registration, and a playlist is text that names other URLs, which mpv has to fetch itself.
-    if crate::http::has_proxy() || data.live {
+    // A playlist goes direct too, live (#424) or a recording's HLS audio (#802): the chunking proxy
+    // serves one byte-range file per registration, and a playlist is text that names other URLs,
+    // which mpv has to fetch itself.
+    if crate::http::has_proxy() || data.live || player::is_hls(&data.stream_url) {
         return data.stream_url.clone();
     }
     let http = data.stream_url.starts_with("http://") || data.stream_url.starts_with("https://");
@@ -7225,19 +7606,31 @@ fn persist_fingerprint(q: &QueueState) -> u64 {
     hasher.finish()
 }
 
+/// The lock `video_id`'s resolves take turns on. Entries nobody holds any more are dropped here,
+/// so the map only ever holds the ids being resolved right now.
+fn resolve_turn(
+    busy: &std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    video_id: &str,
+) -> Arc<tokio::sync::Mutex<()>> {
+    let mut busy = busy.lock().unwrap();
+    busy.retain(|_, turn| Arc::strong_count(turn) > 1);
+    busy.entry(video_id.to_owned()).or_default().clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         adopt_playlist_twins, adopt_twin, append_page, backfill_metadata, cache_horizon,
         drop_duplicates, enqueue_at, format_duration, freshen, get_url, guest_insert_index,
-        history_threshold, interleave_suggestions, is_mix, link_status, loudness_gain, merge_radio,
-        next_index, parse_duration_ms, persist_fingerprint, playlist_context, prefer_version,
-        prev_track_title, put_url, queue_fingerprint, radio_seed_for, remote_list,
-        remote_queue_json, retain_upcoming, shuffle_new_queue, shuffle_upcoming, splice_radio_into,
-        suggestion_anchor, swap_version, trim_played, twin_position, unshuffled, upcoming_queued,
-        QueueState, RepeatMode, Shuffle, VideoUrls, KEEP_PLAYED, LOCAL_PLAYLIST_PREFIX,
-        MAX_BOOST_DB,
+        guest_row, history_threshold, interleave_suggestions, is_mix, karaoke_prepare_request,
+        link_status, loading_current, loudness_gain, merge_radio, next_index, parse_duration_ms,
+        persist_fingerprint, playlist_context, prefer_version, prev_track_title, put_url,
+        queue_fingerprint, radio_seed_for, remote_list, remote_queue_json, retain_upcoming,
+        shuffle_new_queue, shuffle_upcoming, splice_radio_into, suggestion_anchor, swap_version,
+        trim_played, twin_position, unshuffled, upcoming_queued, LoadInFlight, QueueState,
+        RepeatMode, Shuffle, VideoUrls, KEEP_PLAYED, LOCAL_PLAYLIST_PREFIX, MAX_BOOST_DB,
     };
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     /// The whole point of the video-URL map is answering a reopen without a round trip, so a live
     /// entry has to hit and a stale one has to miss. Getting the second one wrong hands the proxy a
@@ -7590,6 +7983,27 @@ mod tests {
             queued_by: by.map(Into::into),
             ..Default::default()
         }
+    }
+
+    /// #603: a guest counts the rows it was sent, so a local file in the host's queue is skipped,
+    /// and an id that moved is found where it went.
+    #[test]
+    fn a_guest_row_is_counted_as_the_guest_sees_it() {
+        let q: Vec<_> =
+            ["aaaaaaaaaaa", "bbbbbbbbbbb", "LOCAL:/x.mp3", "ccccccccccc", "ddddddddddd"]
+                .into_iter()
+                .map(|id| song(id, None))
+                .collect();
+        // The guest's queue: b (playing), c, d.
+        assert_eq!(guest_row(&q, 1, 0, Some("bbbbbbbbbbb")), Some(1));
+        assert_eq!(guest_row(&q, 1, 1, Some("ccccccccccc")), Some(3));
+        assert_eq!(guest_row(&q, 1, 2, None), Some(4));
+        assert_eq!(guest_row(&q, 1, 3, None), None);
+        // A Remove that crossed a reorder: the id wins over the place.
+        assert_eq!(guest_row(&q, 1, 1, Some("ddddddddddd")), Some(4));
+        // Gone from the queue, or only in the history: nothing.
+        assert_eq!(guest_row(&q, 1, 1, Some("zzzzzzzzzzz")), None);
+        assert_eq!(guest_row(&q, 1, 1, Some("aaaaaaaaaaa")), None);
     }
 
     /// The repair every entry path goes through. Covers the two shapes that reached Last.fm as an
@@ -8435,6 +8849,96 @@ mod tests {
         assert_eq!(q.suggestion_pivot(), 1);
     }
 
+    // A crossfade flip forgets the primed next track with its karaoke marks, so the EOF that
+    // follows no longer takes it as primed and loads it explicitly instead (#694).
+    #[test]
+    fn a_crossfade_flip_forgets_the_primed_track() {
+        let mut q = QueueState {
+            items: playlist(2),
+            current: 0,
+            lookahead_loaded: Some(1),
+            lookahead_is_karaoke: true,
+            lookahead_karaoke_model: Some(karaoke::models::ModelId::DEFAULT),
+            ..QueueState::default()
+        };
+        assert!(q.forget_lookahead(), "one was primed");
+        assert_eq!(q.lookahead_loaded, None);
+        assert!(!q.lookahead_is_karaoke);
+        assert_eq!(q.lookahead_karaoke_model, None);
+        assert_ne!(
+            q.lookahead_loaded,
+            next_index(q.items.len(), q.current, q.repeat),
+            "on_track_ended's primed check"
+        );
+
+        let mut q = QueueState { items: playlist(2), current: 0, ..QueueState::default() };
+        assert!(!q.forget_lookahead(), "nothing primed");
+    }
+
+    // `start_current`'s load wipes whatever a prime appended behind the old track while the new
+    // one resolved, so the marker and the karaoke next slots go with it and the follow-up prime
+    // queues the next track again behind the new one.
+    #[test]
+    fn a_load_forgets_what_was_primed_behind_the_old_track() {
+        let req = |id: &str| {
+            let url = format!("https://example.invalid/{id}");
+            karaoke_prepare_request(id, url.clone(), &url, &std::collections::HashMap::new(), 0)
+        };
+        let mut q = QueueState {
+            items: playlist(3),
+            current: 1,
+            lookahead_loaded: Some(2),
+            lookahead_is_karaoke: true,
+            lookahead_karaoke_model: Some(karaoke::models::ModelId::DEFAULT),
+            karaoke_cur: Some(req("now")),
+            karaoke_next: Some(req("p1")),
+            karaoke_next2: Some(req("p2")),
+            ..QueueState::default()
+        };
+        q.loaded(req("p0"));
+        assert_eq!(q.lookahead_loaded, None);
+        assert!(!q.lookahead_is_karaoke);
+        assert_eq!(q.lookahead_karaoke_model, None);
+        assert!(q.karaoke_next.is_none());
+        assert!(q.karaoke_next2.is_none());
+        assert_eq!(q.karaoke_cur.as_ref().map(|r| r.video_id.as_str()), Some("p0"));
+        assert_ne!(
+            q.lookahead_loaded,
+            next_index(q.items.len(), q.current, q.repeat),
+            "on_track_ended's primed check"
+        );
+    }
+
+    // `start_current` is marked in flight from its first line until it loads or gives up, and
+    // only the generation it runs for counts as loading.
+    #[test]
+    fn a_load_in_flight_is_marked_until_it_ends() {
+        let slot = AtomicU64::new(0);
+        let pending = LoadInFlight::new(&slot, 1);
+        assert_eq!(slot.load(Ordering::SeqCst), 1);
+        assert!(loading_current(slot.load(Ordering::SeqCst), 1));
+        assert!(!loading_current(slot.load(Ordering::SeqCst), 2), "superseded");
+        drop(pending);
+        assert_eq!(slot.load(Ordering::SeqCst), 0);
+        assert!(!loading_current(0, 0), "nothing in flight before the first load");
+    }
+
+    // A superseded load ending (or starting late) must not clear or take back a newer one's mark.
+    #[test]
+    fn a_superseded_load_leaves_the_newer_mark() {
+        let slot = AtomicU64::new(0);
+        let first = LoadInFlight::new(&slot, 1);
+        let second = LoadInFlight::new(&slot, 2);
+        drop(first);
+        assert_eq!(slot.load(Ordering::SeqCst), 2);
+        let late = LoadInFlight::new(&slot, 1);
+        assert_eq!(slot.load(Ordering::SeqCst), 2);
+        drop(late);
+        assert_eq!(slot.load(Ordering::SeqCst), 2);
+        drop(second);
+        assert_eq!(slot.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn dynamic_shuffle_asks_for_more_only_when_running_low() {
         let mut q = QueueState { items: playlist(12), ..QueueState::default() };
@@ -8682,5 +9186,23 @@ mod tests {
         let mut q = QueueState::default();
         q.keep_context(0.0);
         assert!(q.prev_context.is_none());
+    }
+
+    /// Two resolves of one id share a turn, so the second waits for the first and then reads its
+    /// cached URL. A different id never waits, and a finished id leaves the map.
+    #[test]
+    fn resolves_of_one_id_take_turns() {
+        let busy = Default::default();
+        let a = super::resolve_turn(&busy, "a");
+        let again = super::resolve_turn(&busy, "a");
+        assert!(std::sync::Arc::ptr_eq(&a, &again));
+        {
+            let _held = a.try_lock().unwrap();
+            assert!(again.try_lock().is_err(), "the second resolve of `a` must wait its turn");
+            assert!(super::resolve_turn(&busy, "b").try_lock().is_ok());
+        }
+        drop((a, again));
+        let _c = super::resolve_turn(&busy, "c");
+        assert_eq!(busy.lock().unwrap().len(), 1, "finished ids are pruned");
     }
 }
