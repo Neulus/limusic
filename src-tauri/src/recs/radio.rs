@@ -1172,7 +1172,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("limusic-recs-live-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let db = crate::db::Db::open(&dir.join("db.sqlite")).unwrap();
-        db.with_conn(|c| super::super::cache::create(c).unwrap());
+        db.with_raw_conn(|c| super::super::cache::create(c).unwrap());
         let clients = innertube::Clients::bundled();
         let it = innertube::InnerTube::new(innertube::Session::default(), None).unwrap();
         let ctx = Ctx { it: &it, clients: &clients, db: &db };

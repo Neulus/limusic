@@ -204,7 +204,7 @@ pub(crate) async fn probe_restricted(ctx: Ctx<'_>) -> bool {
 /// Create the cache tables and learn, in the background, whether YouTube Music is Premium-only
 /// on this network. Called once from setup.
 pub fn init(state: &Arc<AppState>) {
-    state.db.with_conn(|conn| {
+    state.db.with_raw_conn(|conn| {
         if let Err(e) = cache::create(conn) {
             tracing::warn!(error = %e, "recs cache tables");
         }

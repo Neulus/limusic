@@ -153,8 +153,7 @@
 >
 	<div class="flex items-center justify-center px-2 py-2 {wide('lg:justify-between')}">
 		<span class="hidden font-heading text-lg font-bold tracking-tight {wide('lg:block')}">Limusic</span>
-		<!-- Column when collapsed: the two buttons don't fit side by side in the 64px rail. -->
-		<!-- Fork: stack below lg too, since the rail is 64px wide when auto-collapsed by the breakpoint. -->
+		<!-- Column on the 64px rail (two buttons don't fit side by side), a row only when wide (#886). -->
 		<div class="flex flex-col items-center gap-1 {wide('lg:flex-row')}">
 			<Button
 				variant="ghost"

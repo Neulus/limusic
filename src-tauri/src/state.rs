@@ -76,7 +76,8 @@ pub struct AppState {
     playback_effects: Mutex<()>,
     /// Crossfade held off for this session: the lyric editor (while open) or /review (while its
     /// song plays) needs the song's last seconds, and a fade swaps to the next one before them
-    /// (#694). Read by [`Self::apply_crossfade`]; the setting itself is never written.
+    /// (#694). Read by [`Self::apply_crossfade`], and by `hear` so editing time stays out of the
+    /// stats. The setting itself is never written.
     crossfade_hold: AtomicBool,
     /// One [`Self::apply_crossfade`] at a time. Each reads its inputs (the hold, the room, the
     /// setting) inside its turn, so the last one to write is also the last one to read.
@@ -328,6 +329,35 @@ fn selected_identity_from_db(db: &Db) -> Option<SelectedIdentity> {
                 page_id: None,
             })
         })
+}
+
+/// The channel choice a sign-in with `cookie` may keep: this Google account's own. The active
+/// account's when the cookie is its session (a re-login, a heal), a saved row's when it is an
+/// account signed in here before, none for a new one. The active projection alone handed account
+/// A's channel to account B on Add account, and when B's channel list came back empty that id was
+/// forced through `account_menu` and YouTube answered 400.
+fn persisted_choice(db: &Db, cookie: &str) -> (Option<SelectedIdentity>, Option<String>) {
+    let key = crate::db::account_key(cookie);
+    if key.is_some() && key == db.get_setting("active_account") {
+        let identity = selected_identity_from_db(db);
+        let id = identity
+            .as_ref()
+            .and_then(|identity| identity.data_sync_id.clone())
+            .or_else(|| db.get_setting("data_sync_id").filter(|id| !id.is_empty()));
+        return (identity, id);
+    }
+    let Some(saved) = key.and_then(|key| db.get_account(&key)) else { return (None, None) };
+    let identity = saved
+        .selected_identity_json
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<SelectedIdentity>(json).ok())
+        .filter(|identity| identity.name.is_some() || identity.data_sync_id.is_some());
+    let id = identity
+        .as_ref()
+        .and_then(|identity| identity.data_sync_id.clone())
+        .or(saved.data_sync_id)
+        .filter(|id| !id.is_empty());
+    (identity, id)
 }
 
 fn auth_selection_pending(db: &Db) -> bool {
@@ -910,11 +940,7 @@ impl AppState {
         }
         let previous_cookie = self.it.cookie();
         let previous_data_sync_id = self.it.data_sync_id();
-        let persisted_identity = selected_identity_from_db(&self.db);
-        let persisted_id = persisted_identity
-            .as_ref()
-            .and_then(|identity| identity.data_sync_id.clone())
-            .or_else(|| self.db.get_setting("data_sync_id").filter(|id| !id.is_empty()));
+        let (persisted_identity, persisted_id) = persisted_choice(&self.db, &cookie);
 
         self.it.set_cookie(Some(cookie.clone()));
         // Discovery must not inherit a stale/default identity. The persisted id is restored only
@@ -2666,16 +2692,16 @@ impl AppState {
         if let Some(engine) = self.karaoke_engine() {
             engine.set_playing_stream(None);
         }
-        if let Err(e) = self.player.load(
-            &play_u,
-            &data.headers,
-            self.track_gain(data.loudness_db),
-            seek,
-            data.live,
-        ) {
-            self.emit_error(&item.video_id, &e.to_string());
-            return false;
-        }
+        // Every change of track lands here, so this is where one fades in over the track playing
+        // (#488). Matched in place: a `player::Error` held in a binding makes this future !Send.
+        let gain = self.track_gain(data.loudness_db);
+        let faded = match self.player.load_fading(&play_u, &data.headers, gain, seek, data.live) {
+            Ok(faded) => faded,
+            Err(e) => {
+                self.emit_error(&item.video_id, &e.to_string());
+                return false;
+            }
+        };
         self.queue.lock().await.loaded(req);
         drop(pending);
         drop(load_guard);
@@ -2717,7 +2743,11 @@ impl AppState {
             // Fresh play → fresh history state (context/01 §registerPlayback).
             q.playback_ping = data.playback_ping.clone();
             self.new_play(&mut q);
-            q.duration = 0.0;
+            // A fade sends the new track's length when it starts, which can be before this, and
+            // mpv reports a duration only when it changes: zeroed here, it would stay 0 all song.
+            if !faded {
+                q.duration = 0.0;
+            }
             // Across a restart too: the restored track is announced before anything resolves it,
             // and a broadcast restored as an ordinary track came back with a seek bar (#424).
             if q.live || data.live {
@@ -3005,6 +3035,31 @@ impl AppState {
     pub(crate) async fn current_item(&self) -> Option<SongItem> {
         let q = self.queue.lock().await;
         q.items.get(q.current).cloned()
+    }
+
+    /// Write a rating onto every copy of the track in the queue, the pre-shuffle order included:
+    /// `remove_row` finds a row's copy there by equality, so a copy left stale would come back when
+    /// shuffle turns off. Answers whether a live row changed.
+    pub(crate) async fn set_queue_rating(&self, video_id: &str, rating: innertube::Rating) -> bool {
+        let mut q = self.queue.lock().await;
+        let q = &mut *q;
+        let mut changed = false;
+        for item in q.items.iter_mut().filter(|i| i.video_id == video_id) {
+            changed |= item.rating != Some(rating);
+            item.rating = Some(rating);
+        }
+        for item in q.shuffle_orig.iter_mut().flatten().filter(|i| i.video_id == video_id) {
+            item.rating = Some(rating);
+        }
+        changed
+    }
+
+    /// The track the windows show: another device's while they follow it, else the queue's.
+    pub(crate) async fn shown_item(&self) -> Option<SongItem> {
+        match self.link.remote_view().filter(|_| self.showing_remote()) {
+            Some(v) => Some(track_to_song(&v.track)),
+            None => self.current_item().await,
+        }
     }
 
     /// [`loudness_gain`] for one track, honouring the `normalize_volume` setting. Off means mpv
@@ -3701,16 +3756,7 @@ impl AppState {
             }
             // Write it back to every copy in the queue as well: that is what the queue panel
             // renders, what `persist_queue` saves, and what the next `now-playing` emits.
-            let changed = {
-                let mut q = me.queue.lock().await;
-                let mut changed = false;
-                for item in q.items.iter_mut().filter(|i| i.video_id == video_id) {
-                    changed |= item.rating != Some(rating);
-                    item.rating = Some(rating);
-                }
-                changed
-            };
-            if !changed {
+            if !me.set_queue_rating(&video_id, rating).await {
                 return;
             }
             // Not persisted on purpose: `persist_fingerprint` excludes `rating`, and this runs on
@@ -4349,7 +4395,8 @@ impl AppState {
         // watch-history ping has always done the same). One extra count per launch, for one song.
         // If it ever skews the stats, pass the `pending_seek` offset into the latch and skip the
         // record when the play didn't start near zero.
-        if let Some(item) = played {
+        // Not while a lyrics page holds the player (see `hear`).
+        if let Some(item) = played.filter(|_| !self.crossfade_hold.load(Ordering::Relaxed)) {
             if let Ok(json) = serde_json::to_string(&item) {
                 let mut l = self.listen.lock().unwrap();
                 l.row = self.db.record_listen(&item.video_id, &json, now_secs(), l.heard as i64);
@@ -5021,7 +5068,12 @@ impl AppState {
         let mut l = self.listen.lock().unwrap();
         if let Some(last) = l.last_pos {
             let step = pos - last;
-            if step > 0.0 && step < 2.0 && self.is_playing.load(Ordering::Relaxed) {
+            // The lyric editor and /review loop lines over and over: that is work, not listening.
+            if step > 0.0
+                && step < 2.0
+                && self.is_playing.load(Ordering::Relaxed)
+                && !self.crossfade_hold.load(Ordering::Relaxed)
+            {
                 l.heard += step;
             }
         }
@@ -7631,6 +7683,35 @@ mod tests {
         RepeatMode, Shuffle, VideoUrls, KEEP_PLAYED, LOCAL_PLAYLIST_PREFIX, MAX_BOOST_DB,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Add account must not carry the signed-in account's channel onto the new one: forced through
+    /// `account_menu` with the other account's cookie, YouTube answers 400. Its own choice, the
+    /// active one's or a saved row's, is what a sign-in keeps.
+    #[test]
+    fn a_sign_in_keeps_only_its_own_accounts_channel() {
+        use crate::db::{account_key, Db, StoredAccount};
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (a, b, c) = ("SID=1; SAPISID=aaa", "SID=2; SAPISID=bbb", "SID=3; SAPISID=ccc");
+        db.set_setting("active_account", &account_key(a).unwrap());
+        db.set_setting("data_sync_id", "A-channel");
+        db.upsert_account(&StoredAccount {
+            id: account_key(b).unwrap(),
+            session_cookie: b.into(),
+            data_sync_id: None,
+            selected_identity_json: Some(r#"{"data_sync_id":"B-brand","name":"B"}"#.into()),
+            account_json: None,
+            visitor_data: None,
+            added_at: 1,
+        })
+        .unwrap();
+        // The active account signing in again keeps its channel.
+        assert_eq!(super::persisted_choice(&db, a).1.as_deref(), Some("A-channel"));
+        // An account saved before gets its own back.
+        assert_eq!(super::persisted_choice(&db, b).1.as_deref(), Some("B-brand"));
+        // A new one starts with nobody's.
+        let (identity, id) = super::persisted_choice(&db, c);
+        assert!(identity.is_none() && id.is_none());
+    }
 
     /// The whole point of the video-URL map is answering a reopen without a round trip, so a live
     /// entry has to hit and a stale one has to miss. Getting the second one wrong hands the proxy a

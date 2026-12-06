@@ -167,7 +167,7 @@ pub fn ai_translation_state(ai: State<'_, Ai>, video_id: String) -> AiTranslatio
 /// Deletes every locally cached translation; how many there were.
 #[tauri::command]
 pub fn ai_clear_cache(state: St<'_>, ai: State<'_, Ai>) -> Result<u64, String> {
-    let n = state.db.with_conn(super::store::clear).map_err(|e| e.to_string())?;
+    let n = state.db.with_raw_conn(super::store::clear).map_err(|e| e.to_string())?;
     ai.forget_all();
     Ok(n)
 }

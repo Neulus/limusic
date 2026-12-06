@@ -186,7 +186,7 @@ impl UserProfile {
             return;
         }
         let recent_map: HashMap<String, i64> = recent.into_iter().collect();
-        db.with_conn(|conn| {
+        db.with_raw_conn(|conn| {
             let Ok(mut stmt) = conn.prepare("SELECT video_id, song_json FROM listen_songs") else {
                 return;
             };
@@ -303,7 +303,7 @@ fn parse_duration_secs(d: Option<&str>) -> Option<u64> {
 }
 
 fn load_events(db: &Db, limit: usize) -> Vec<ListenEvent> {
-    db.with_conn(|conn| {
+    db.with_raw_conn(|conn| {
         let Ok(mut stmt) = conn.prepare(
             "SELECT l.video_id, l.played_at, l.secs, s.song_json
              FROM listens l

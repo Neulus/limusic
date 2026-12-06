@@ -29,7 +29,7 @@ pub use translate::merge;
 /// Creates the `ai_translations` table and puts the module's state (sidecar handle, jobs) in
 /// Tauri's state. The sidecar starts on first use, with `--data-dir <data_dir>/ai`.
 pub fn init(app: &tauri::AppHandle, data_dir: &Path, state: Arc<AppState>) {
-    if let Err(e) = state.db.with_conn(store::create) {
+    if let Err(e) = state.db.with_raw_conn(store::create) {
         tracing::warn!(error = %e, "ai: creating ai_translations failed");
     }
     let handle = app.clone();

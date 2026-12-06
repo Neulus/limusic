@@ -129,10 +129,10 @@ pub struct DownloadManager {
 
 impl DownloadManager {
     pub fn new(app: tauri::AppHandle, state: Arc<AppState>) -> Arc<Self> {
-        if let Err(e) = state.db.with_conn(store::create) {
+        if let Err(e) = state.db.with_raw_conn(store::create) {
             tracing::warn!(error = %e, "downloads: creating downloads table failed");
         }
-        let _ = state.db.with_conn(store::reset_interrupted);
+        let _ = state.db.with_raw_conn(store::reset_interrupted);
 
         let mgr = Arc::new(Self {
             app,
@@ -154,7 +154,7 @@ impl DownloadManager {
         let queued: Vec<DownloadRecord> = mgr
             .state
             .db
-            .with_conn(store::list_all)
+            .with_raw_conn(store::list_all)
             .into_iter()
             .filter(|r| r.status == "queued")
             .collect();
@@ -215,7 +215,7 @@ impl DownloadManager {
 
     /// Build the full snapshot for UI rendering.
     pub async fn snapshot(&self) -> DownloadsSnapshot {
-        let items = self.state.db.with_conn(store::list_all);
+        let items = self.state.db.with_raw_conn(store::list_all);
         let (paused, active) = {
             let g = self.inner.lock().await;
             (g.paused, g.progress.clone())
@@ -270,7 +270,7 @@ impl DownloadManager {
                 }
                 // Check storage cap for auto-downloads.
                 if req.auto_downloaded && cfg.auto_download.max_storage_mb > 0 {
-                    let used = self.state.db.with_conn(store::total_completed_bytes);
+                    let used = self.state.db.with_raw_conn(store::total_completed_bytes);
                     let limit = cfg.auto_download.max_storage_mb.saturating_mul(1024 * 1024);
                     if used >= limit {
                         tracing::info!(
@@ -283,7 +283,7 @@ impl DownloadManager {
                     }
                 }
                 // Skip if already completed and file still exists on disk (unless Overwrite on manual).
-                if let Some(existing) = self.state.db.with_conn(|c| store::get(c, vid)) {
+                if let Some(existing) = self.state.db.with_raw_conn(|c| store::get(c, vid)) {
                     if existing.status == "completed"
                         && !existing.file_path.is_empty()
                         && Path::new(&existing.file_path).is_file()
@@ -318,7 +318,7 @@ impl DownloadManager {
                     completed_at: None,
                     song: req.song.clone(),
                 };
-                let _ = self.state.db.with_conn(|c| store::upsert(c, &rec));
+                let _ = self.state.db.with_raw_conn(|c| store::upsert(c, &rec));
                 g.pending_ids.insert(vid.to_owned());
                 g.pending.push_back(req);
                 added += 1;
@@ -352,11 +352,11 @@ impl DownloadManager {
                 job.cancel.store(true, Ordering::SeqCst);
             }
             g.progress.remove(video_id);
-            if let Some(mut rec) = self.state.db.with_conn(|c| store::get(c, video_id)) {
+            if let Some(mut rec) = self.state.db.with_raw_conn(|c| store::get(c, video_id)) {
                 if rec.status != "completed" {
                     rec.status = "cancelled".into();
                     rec.error = None;
-                    let _ = self.state.db.with_conn(|c| store::upsert(c, &rec));
+                    let _ = self.state.db.with_raw_conn(|c| store::upsert(c, &rec));
                 }
             }
         }
@@ -364,7 +364,7 @@ impl DownloadManager {
     }
 
     pub async fn retry(&self, video_id: &str) -> bool {
-        let Some(rec) = self.state.db.with_conn(|c| store::get(c, video_id)) else {
+        let Some(rec) = self.state.db.with_raw_conn(|c| store::get(c, video_id)) else {
             return false;
         };
         let req = DownloadRequest {
@@ -379,7 +379,7 @@ impl DownloadManager {
             auto_downloaded: rec.auto_downloaded,
         };
         // Remove old failed/cancelled row so enqueue accepts it even if conflict policy is Skip.
-        let _ = self.state.db.with_conn(|c| store::delete(c, video_id));
+        let _ = self.state.db.with_raw_conn(|c| store::delete(c, video_id));
         self.enqueue(vec![req]).await > 0
     }
 
@@ -387,13 +387,13 @@ impl DownloadManager {
         let failed: Vec<DownloadRecord> = self
             .state
             .db
-            .with_conn(store::list_all)
+            .with_raw_conn(store::list_all)
             .into_iter()
             .filter(|r| matches!(r.status.as_str(), "failed" | "cancelled"))
             .collect();
         let mut reqs = Vec::with_capacity(failed.len());
         for rec in failed {
-            let _ = self.state.db.with_conn(|c| store::delete(c, &rec.video_id));
+            let _ = self.state.db.with_raw_conn(|c| store::delete(c, &rec.video_id));
             reqs.push(DownloadRequest {
                 song: rec.song,
                 album_artist: rec.album_artist,
@@ -423,7 +423,7 @@ impl DownloadManager {
                 }
             }
             g.progress.remove(video_id);
-            if let Some(rec) = self.state.db.with_conn(|c| store::get(c, video_id)) {
+            if let Some(rec) = self.state.db.with_raw_conn(|c| store::get(c, video_id)) {
                 if delete_file && !rec.file_path.is_empty() {
                     let p = Path::new(&rec.file_path);
                     if p.exists() {
@@ -432,7 +432,10 @@ impl DownloadManager {
                     tagger::remove_track_sidecars(p);
                 }
             }
-            self.state.db.with_conn(|c| store::delete(c, video_id)).map_err(|e| e.to_string())?;
+            self.state
+                .db
+                .with_raw_conn(|c| store::delete(c, video_id))
+                .map_err(|e| e.to_string())?;
         }
         self.emit_snapshot().await;
         Ok(())
@@ -442,7 +445,7 @@ impl DownloadManager {
         let n = self
             .state
             .db
-            .with_conn(|c| store::clear_by_status(c, &["failed", "cancelled"]))
+            .with_raw_conn(|c| store::clear_by_status(c, &["failed", "cancelled"]))
             .unwrap_or(0);
         self.emit_snapshot().await;
         n
@@ -461,7 +464,7 @@ impl DownloadManager {
                 }
             }
             g.progress.clear();
-            let all = self.state.db.with_conn(store::list_all);
+            let all = self.state.db.with_raw_conn(store::list_all);
             if delete_files {
                 for rec in &all {
                     if !rec.file_path.is_empty() {
@@ -471,7 +474,7 @@ impl DownloadManager {
                     }
                 }
             }
-            self.state.db.with_conn(store::delete_all).map_err(|e| e.to_string())?
+            self.state.db.with_raw_conn(store::delete_all).map_err(|e| e.to_string())?
         };
         self.emit_snapshot().await;
         Ok(n)
@@ -479,13 +482,13 @@ impl DownloadManager {
 
     /// Check all completed records against disk and drop entries whose files were removed.
     pub async fn verify_files(&self) -> usize {
-        let all = self.state.db.with_conn(store::list_all);
+        let all = self.state.db.with_raw_conn(store::list_all);
         let mut missing = 0usize;
         for rec in all {
             if rec.status == "completed" {
                 let ok = !rec.file_path.is_empty() && Path::new(&rec.file_path).is_file();
                 if !ok {
-                    let _ = self.state.db.with_conn(|c| store::delete(c, &rec.video_id));
+                    let _ = self.state.db.with_raw_conn(|c| store::delete(c, &rec.video_id));
                     missing += 1;
                 }
             }
@@ -765,7 +768,7 @@ impl DownloadManager {
             }
         }
         // 2. Listening history table (`listen_songs`)
-        let from_db: Option<SongItem> = self.state.db.with_conn(|c| {
+        let from_db: Option<SongItem> = self.state.db.with_raw_conn(|c| {
             c.query_row(
                 "SELECT song_json FROM listen_songs WHERE video_id = ?1",
                 rusqlite::params![video_id],
@@ -873,7 +876,7 @@ impl DownloadManager {
                     tracing::info!(video_id = %vid, removed, "download cancelled after completion");
                 }
                 Ok((rec, _)) => {
-                    let _ = self.state.db.with_conn(|c| store::upsert(c, &rec));
+                    let _ = self.state.db.with_raw_conn(|c| store::upsert(c, &rec));
                     completed_ok = true;
                     tracing::info!(video_id = %vid, path = %rec.file_path, "download completed");
                 }
@@ -907,10 +910,10 @@ impl DownloadManager {
     }
 
     fn set_db_status(&self, video_id: &str, status: &str, error: Option<String>) {
-        if let Some(mut rec) = self.state.db.with_conn(|c| store::get(c, video_id)) {
+        if let Some(mut rec) = self.state.db.with_raw_conn(|c| store::get(c, video_id)) {
             rec.status = status.to_owned();
             rec.error = error;
-            let _ = self.state.db.with_conn(|c| store::upsert(c, &rec));
+            let _ = self.state.db.with_raw_conn(|c| store::upsert(c, &rec));
         }
     }
 

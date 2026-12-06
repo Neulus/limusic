@@ -113,27 +113,27 @@ pub fn put_lookup(conn: &Connection, key: &str, value: Option<&str>, now: i64) {
 // --- `Db` wrappers: one short lock each, never held across an await -------------------------
 
 pub fn song(db: &Db, video_id: &str) -> Option<SongItem> {
-    db.with_conn(|c| get_song(c, video_id, crate::db::now_secs()))
+    db.with_raw_conn(|c| get_song(c, video_id, crate::db::now_secs()))
 }
 
 pub fn store_song(db: &Db, song: &SongItem) {
-    db.with_conn(|c| put_song(c, song, crate::db::now_secs()));
+    db.with_raw_conn(|c| put_song(c, song, crate::db::now_secs()));
 }
 
 pub fn matched(db: &Db, key: &str) -> Option<Option<SongItem>> {
-    db.with_conn(|c| get_match(c, key, crate::db::now_secs()))
+    db.with_raw_conn(|c| get_match(c, key, crate::db::now_secs()))
 }
 
 pub fn store_match(db: &Db, key: &str, song: Option<&SongItem>) {
-    db.with_conn(|c| put_match(c, key, song, crate::db::now_secs()));
+    db.with_raw_conn(|c| put_match(c, key, song, crate::db::now_secs()));
 }
 
 pub fn lookup(db: &Db, key: &str) -> Option<Option<String>> {
-    db.with_conn(|c| get_lookup(c, key, crate::db::now_secs()))
+    db.with_raw_conn(|c| get_lookup(c, key, crate::db::now_secs()))
 }
 
 pub fn store_lookup(db: &Db, key: &str, value: Option<&str>) {
-    db.with_conn(|c| put_lookup(c, key, value, crate::db::now_secs()));
+    db.with_raw_conn(|c| put_lookup(c, key, value, crate::db::now_secs()));
 }
 
 #[cfg(test)]

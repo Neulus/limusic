@@ -48,7 +48,7 @@ pub fn offline_playback_data(state: &AppState, video_id: &str) -> Option<Playbac
     if !cfg.prefer_downloaded_playback {
         return None;
     }
-    let path = state.db.with_conn(|c| store::completed_path(c, video_id))?;
+    let path = state.db.with_raw_conn(|c| store::completed_path(c, video_id))?;
     if !Path::new(&path).is_file() {
         return None;
     }

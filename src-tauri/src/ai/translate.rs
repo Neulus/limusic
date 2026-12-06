@@ -417,7 +417,7 @@ pub fn merge_with(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics, sc
     let (normed, hash) = hash::lyrics_hash(lyrics.lines.iter().map(|l| l.text.as_str()));
     let rows: Vec<store::Row> = state
         .db
-        .with_conn(|c| store::rows(c, &hash, &target))
+        .with_raw_conn(|c| store::rows(c, &hash, &target))
         .into_iter()
         .filter(|r| valid_ai_translation(&target, &r.lines))
         .collect();
@@ -581,7 +581,7 @@ async fn run(ai: &Ai, app: &AppHandle, db: &Db, job: Job, mode: Mode) -> Result<
     let model = ai.model(cfg).await?;
     // A manual run, or one started before the default model was known, may find it made already.
     if mode != Mode::Force {
-        let local = db.with_conn(|c| store::rows(c, &job.hash, &job.lang));
+        let local = db.with_raw_conn(|c| store::rows(c, &job.hash, &job.lang));
         if local.iter().any(|r| {
             r.model == model
                 && r.lines.len() == job.lines.len()
@@ -664,7 +664,7 @@ fn save(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    db.with_conn(|c| store::put(c, &job.hash, &job.lang, model, lines, origin, now))
+    db.with_raw_conn(|c| store::put(c, &job.hash, &job.lang, model, lines, origin, now))
         .map_err(|e| format!("saving the translation: {e}"))
 }
 
