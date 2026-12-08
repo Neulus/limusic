@@ -12,6 +12,7 @@ marked `Fork`.
 | `src-tauri/src/downloads/` | Song downloading, configurable paths/formats/metadata tagging, offline playback, and auto-download |
 | `crates/translation-cache/` | Optional shared translation cache server |
 | `ui/src/lib/fork/` | Fork settings, lyric translate control, fork strings (en, ko) |
+| `src-tauri/src/glass.rs`, `ui/src/lib/fork/glass.svelte.ts`, `.theme-glass` in `ui/src/routes/layout.css` | Liquid Glass theme (macOS 26+) |
 | `src-tauri/tauri.fork.conf.json` | Bundles the AI sidecar; points the updater at this fork |
 | `.github/workflows/fork-*.yml` | Fork CI |
 
@@ -43,6 +44,15 @@ Copilot, Gemini and plain API keys. Credentials stay in `<app data>/ai/auth.json
 Translations are cached per lyric and model: the lyric id is the SHA-256 of its normalised lines,
 so the same lyric from any source or video shares one translation. The local cache is SQLite; the
 shared cache is the optional server below, so friends don't pay twice for the same song.
+
+## Liquid Glass theme
+
+**Settings ▸ Appearance ▸ Liquid Glass**, offered on macOS 26 and later only. The window sits on a
+native `NSGlassEffectView` ([tauri-plugin-liquid-glass](https://github.com/hkandala/tauri-plugin-liquid-glass)):
+titlebar, sidebar and the frame around the page are see-through to it, the page is an opaque
+rounded sheet inside it, and the player bar, panels, dialogs and menus float above as glass. The
+main window stays opaque under every other theme; `glass.rs` makes it transparent only while the
+theme is on. The mini player gets its own glass card.
 
 ## Building
 

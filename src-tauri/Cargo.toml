@@ -90,6 +90,8 @@ tauri = { version = "2", features = ["test"] }
 # mac-notification-sys and tao already pull in.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# Fork: the Liquid Glass theme (glass.rs): NSGlassEffectView under the webview, macOS 26+.
+tauri-plugin-liquid-glass = "0.1.6"
 
 # Taskbar thumbnail toolbar (#47), and holding off sleep while playing (inhibit_windows.rs, #788).
 # Same `windows` version tauri-runtime-wry already pulls in, so `Window::hwnd()` hands us a

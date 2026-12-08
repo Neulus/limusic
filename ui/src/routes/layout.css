@@ -1627,3 +1627,534 @@ input[type='range'].range:active::-webkit-slider-thumb {
 		scroll-behavior: auto !important;
 	}
 }
+
+/* --- Fork: Liquid Glass (macOS 26+) ---
+   A macOS 26 skin on real Liquid Glass. The window itself is a native NSGlassEffectView under the
+   webview (src-tauri/src/glass.rs): the titlebar, the sidebar and the frame around the page are
+   see-through to it, so the desktop shows through refracted. The page floats in that glass as a
+   rounded opaque sheet; the player bar, panels, dialogs and menus float above as glass
+   capsules and cards. Inside the page, glass that sits over content (pinned headers, the card play
+   buttons, the search field) is CSS glass: a backdrop blur with Apple's rim and sheen, the native
+   view can only sit behind the whole window.
+
+   Why the page stays opaque: a translucent --background lets every page show through whatever
+   covers it (pinned headers, the now-playing view), and text over an unknown wallpaper can't be
+   kept legible.
+
+   The see-through rules wait for `glass-live`, which fork/glass.svelte.ts sets once Rust reports
+   the glass is up. Without it (before that, or where it can't be shown) the shell paints opaque
+   from the tokens below, so the theme never shows the bare desktop.
+
+   Neutrals are black or white at low alpha rather than greys: they sit on glass and on the page
+   alike and have to read as a layer on both. The accent is the system blue, the font the system
+   one; the custom accent and font still apply on top. */
+.theme-glass {
+	--background: oklch(0.995 0 0);
+	--foreground: oklch(0.2 0 0);
+	--card: oklch(0.975 0 0);
+	--card-foreground: oklch(0.2 0 0);
+	--popover: oklch(0.99 0 0 / 72%);
+	--popover-foreground: oklch(0.2 0 0);
+	--primary: oklch(0.603 0.218 257.4);
+	--primary-foreground: oklch(1 0 0);
+	--secondary: oklch(0 0 0 / 6%);
+	--secondary-foreground: oklch(0.2 0 0);
+	--muted: oklch(0 0 0 / 5%);
+	--muted-foreground: oklch(0.47 0 0);
+	--accent: oklch(0.603 0.218 257.4);
+	--accent-foreground: oklch(1 0 0);
+	--destructive: oklch(0.628 0.226 25.6);
+	--border: oklch(0 0 0 / 10%);
+	--input: oklch(0 0 0 / 12%);
+	--ring: oklch(0.603 0.218 257.4);
+	--chart-1: oklch(0.603 0.218 257.4);
+	--chart-2: oklch(0.72 0.13 215);
+	--chart-3: oklch(0.51 0.23 277);
+	--chart-4: oklch(0.62 0.21 304);
+	--chart-5: oklch(0.66 0.21 354);
+	--sidebar: oklch(1 0 0 / 0%);
+	--sidebar-foreground: oklch(0.2 0 0);
+	--sidebar-primary: oklch(0.603 0.218 257.4);
+	--sidebar-primary-foreground: oklch(1 0 0);
+	--sidebar-accent: oklch(0 0 0 / 7%);
+	--sidebar-accent-foreground: oklch(0.2 0 0);
+	--sidebar-border: oklch(0 0 0 / 8%);
+	--sidebar-ring: oklch(0.603 0.218 257.4);
+	--radius: 0.75rem;
+	--font-sans: ui-sans-serif, system-ui, sans-serif;
+	--font-heading: ui-sans-serif, system-ui, sans-serif;
+	--font-serif: ui-serif, Georgia, serif;
+	--font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	--shadow-2xs: 0 1px 2px 0 rgb(0 0 0 / 0.04);
+	--shadow-xs: 0 1px 3px 0 rgb(0 0 0 / 0.06);
+	--shadow-sm: 0 2px 6px 0 rgb(0 0 0 / 0.08);
+	--shadow-md: 0 4px 12px -2px rgb(0 0 0 / 0.1);
+	--shadow-lg: 0 8px 24px -4px rgb(0 0 0 / 0.12);
+	--shadow-xl: 0 16px 40px -8px rgb(0 0 0 / 0.16);
+	--shadow-2xl: 0 24px 64px -12px rgb(0 0 0 / 0.28);
+	/* Liquid glass, as Apple draws it: a thin fill, a bright rim along the top edge, a softer one
+	   all round, a sheen across, and a soft drop. */
+	--glass-fill: oklch(1 0 0 / 50%);
+	--glass-fill-strong: oklch(0.99 0 0 / 74%);
+	--glass-rim:
+		inset 0 0 0 0.5px oklch(0 0 0 / 7%), inset 0 1px 0 0 oklch(1 0 0 / 80%),
+		inset 0 -0.5px 0 0 oklch(1 0 0 / 40%);
+	--glass-sheen: linear-gradient(
+		160deg,
+		oklch(1 0 0 / 38%) 0%,
+		oklch(1 0 0 / 0%) 38%,
+		oklch(1 0 0 / 0%) 70%,
+		oklch(1 0 0 / 16%) 100%
+	);
+	--glass-drop: 0 10px 30px -8px oklch(0 0 0 / 18%), 0 2px 6px -2px oklch(0 0 0 / 8%);
+	--glass-blur: blur(22px) saturate(1.9);
+	/* The page's own tint over the window's glass: enough to hold text, not enough to hide it. */
+	--glass-page: oklch(1 0 0 / 42%);
+}
+.dark.theme-glass {
+	--background: oklch(0.2 0 0);
+	--foreground: oklch(0.97 0 0);
+	--card: oklch(0.235 0 0);
+	--card-foreground: oklch(0.97 0 0);
+	--popover: oklch(0.24 0 0 / 72%);
+	--popover-foreground: oklch(0.97 0 0);
+	--primary: oklch(0.62 0.2 255);
+	--primary-foreground: oklch(1 0 0);
+	--secondary: oklch(1 0 0 / 10%);
+	--secondary-foreground: oklch(0.97 0 0);
+	--muted: oklch(1 0 0 / 8%);
+	--muted-foreground: oklch(0.72 0 0);
+	--accent: oklch(0.62 0.2 255);
+	--accent-foreground: oklch(1 0 0);
+	--destructive: oklch(0.68 0.2 25);
+	--border: oklch(1 0 0 / 10%);
+	--input: oklch(1 0 0 / 14%);
+	--ring: oklch(0.62 0.2 255);
+	--chart-1: oklch(0.62 0.2 255);
+	--chart-2: oklch(0.78 0.12 215);
+	--chart-3: oklch(0.58 0.2 277);
+	--chart-4: oklch(0.68 0.19 304);
+	--chart-5: oklch(0.7 0.19 354);
+	--sidebar: oklch(0 0 0 / 0%);
+	--sidebar-foreground: oklch(0.97 0 0);
+	--sidebar-primary: oklch(0.62 0.2 255);
+	--sidebar-primary-foreground: oklch(1 0 0);
+	--sidebar-accent: oklch(1 0 0 / 10%);
+	--sidebar-accent-foreground: oklch(0.97 0 0);
+	--sidebar-border: oklch(1 0 0 / 8%);
+	--sidebar-ring: oklch(0.62 0.2 255);
+	--glass-fill: oklch(0.32 0 0 / 45%);
+	--glass-fill-strong: oklch(0.25 0 0 / 76%);
+	--glass-rim:
+		inset 0 0 0 0.5px oklch(1 0 0 / 13%), inset 0 1px 0 0 oklch(1 0 0 / 22%),
+		inset 0 -0.5px 0 0 oklch(1 0 0 / 6%);
+	--glass-sheen: linear-gradient(
+		160deg,
+		oklch(1 0 0 / 10%) 0%,
+		oklch(1 0 0 / 0%) 38%,
+		oklch(1 0 0 / 0%) 70%,
+		oklch(1 0 0 / 5%) 100%
+	);
+	--glass-drop: 0 10px 30px -8px oklch(0 0 0 / 55%), 0 2px 6px -2px oklch(0 0 0 / 30%);
+	--glass-page: oklch(0.17 0 0 / 40%);
+}
+
+/* -- The window: glass frame, floating page -- */
+html.glass-live.theme-glass [data-app-shell],
+html.glass-live.theme-glass header[data-tauri-drag-region] {
+	background: transparent;
+}
+html.glass-live.theme-glass header[data-tauri-drag-region] {
+	border-bottom-color: transparent;
+}
+/* The sidebar: a glass pane floating in the window's glass, as Finder and Music draw it on macOS
+   26. Stretched by the row rather than `h-full`, so its margins don't push it past the bottom. */
+html.glass-live.theme-glass [data-nav-rail] {
+	height: auto;
+	margin: 0 0.5rem 0.5rem;
+	border-right-color: transparent;
+	border-radius: 1.125rem;
+	background-color: var(--glass-fill);
+	background-image: var(--glass-sheen);
+	box-shadow: var(--glass-rim), var(--glass-drop);
+}
+/* The page: a pane of the same glass, tinted just enough to read on, inset from the frame.
+   `--card` follows it in here, so a card on the page is a lighter layer of glass rather than an
+   opaque block. `--background` stays the solid colour: `text-background` labels and rings read it
+   as ink. What fades *into* the page (the hero washes) is masked out instead, below. */
+html.glass-live.theme-glass [data-app-main] {
+	--card: var(--glass-fill);
+	margin: 0 0.5rem 0.5rem 0;
+	border-radius: 0.875rem;
+	background-color: var(--glass-page);
+	box-shadow: var(--glass-rim), var(--glass-drop);
+}
+/* The washes behind page headers (home, albums, the library) fade to the page colour, which would
+   end in a solid band on glass. Fading the whole wash out to nothing ends it on the glass. */
+html.glass-live.theme-glass [data-app-main] .art-wash {
+	-webkit-mask-image: linear-gradient(to bottom, #000 25%, transparent 80%);
+	mask-image: linear-gradient(to bottom, #000 25%, transparent 80%);
+}
+/* The now-playing view covers the sheet exactly: its `left` mirrors the rail's width, the margin
+   adds the rail's own. Glass too, frosting the page under it; its vignette fades to glass. */
+html.glass-live.theme-glass [data-np-view] {
+	--background: var(--glass-page);
+	margin-left: 1rem;
+	right: 0.5rem;
+	bottom: 0.5rem;
+	border-radius: 0.875rem;
+	background-color: var(--glass-page);
+	box-shadow: var(--glass-rim);
+	-webkit-backdrop-filter: blur(40px) saturate(1.6);
+	backdrop-filter: blur(40px) saturate(1.6);
+}
+/* The mini player's card is the whole window there, and its glass is cut to the same corners. */
+html.glass-live.theme-glass [data-tauri-drag-region='deep'] {
+	background: transparent;
+}
+
+/* -- Sidebar: a macOS source list -- */
+.theme-glass [data-nav-rail] nav a,
+.theme-glass [data-nav-rail] nav button {
+	border-radius: 0.5rem;
+	padding-block: 0.4375rem;
+	color: var(--sidebar-foreground);
+}
+.theme-glass [data-nav-rail] nav a[data-nav-active] {
+	background: var(--sidebar-accent);
+	color: var(--sidebar-foreground);
+	font-weight: 600;
+}
+/* Symbols in the accent colour, as Finder and Music draw theirs. */
+.theme-glass [data-nav-rail] nav svg {
+	color: var(--primary);
+}
+.theme-glass [data-nav-rail] nav a [data-nav-indicator] {
+	display: none;
+}
+.theme-glass [data-nav-rail] > [data-nav-playlists] {
+	border-top-color: transparent;
+}
+
+/* -- Floating glass: the player bar, panels, dialogs, menus -- */
+.theme-glass [data-player-bar],
+.theme-glass [data-nav-playlists] > [data-slot='button'] {
+	background-color: var(--glass-fill);
+	background-image: var(--glass-sheen);
+	box-shadow: var(--glass-rim), var(--glass-drop);
+}
+.theme-glass [data-side-panel],
+.theme-glass [data-slot='dialog-content'],
+.theme-glass [data-slot='alert-dialog-content'],
+.theme-glass [data-slot='popover-content'],
+.theme-glass [data-slot='select-content'],
+.theme-glass [role='menu'] {
+	background-color: var(--glass-fill-strong);
+	background-image: var(--glass-sheen);
+	border-color: transparent;
+	box-shadow: var(--glass-rim), var(--shadow-2xl);
+	-webkit-backdrop-filter: var(--glass-blur);
+	backdrop-filter: var(--glass-blur);
+}
+/* A capsule floating at the foot of the window, like the mini player in Music. */
+.theme-glass [data-player-bar] {
+	margin: 0 0.5rem 0.5rem;
+	border-top-color: transparent;
+	border-radius: 1.375rem;
+}
+.theme-glass [data-player-bar] [data-player-art] {
+	border-radius: 0.5rem;
+}
+/* Transport glyphs in plain ink, the way Apple's are; the fill only shows under the pointer.
+   `button` outranks the prominent-button rule below. */
+.theme-glass [data-player-bar] button[data-play-button] {
+	background: transparent;
+	color: var(--foreground);
+	box-shadow: none;
+}
+.theme-glass [data-player-bar] button[data-play-button]:hover {
+	background: var(--secondary);
+}
+/* The queue and lyrics panels float off the page's edge instead of being bolted to it. */
+.theme-glass [data-side-panel] {
+	margin: 0.5rem 1rem 1rem 1.5rem;
+	height: auto;
+	border-radius: 1rem;
+	overflow: hidden;
+}
+.theme-glass [data-side-panel] > [data-side-panel-header] {
+	border-bottom-color: var(--border);
+}
+.theme-glass [data-slot='dialog-content'],
+.theme-glass [data-slot='alert-dialog-content'] {
+	border-radius: 1.625rem;
+}
+.theme-glass [data-slot='popover-content'],
+.theme-glass [data-slot='select-content'],
+.theme-glass [role='menu'] {
+	border-radius: 0.875rem;
+}
+
+/* -- Glass over the page -- */
+/* Pinned headers (home's chips, search, track lists) once content scrolls under them: Apple's
+   scroll-edge glass rather than a solid bar. */
+.theme-glass [data-app-main] .sticky.bg-background {
+	background-color: transparent;
+	-webkit-backdrop-filter: var(--glass-blur);
+	backdrop-filter: var(--glass-blur);
+}
+/* Search fields are capsules of glass. */
+.theme-glass input.rounded-full {
+	border-color: transparent;
+	background-color: var(--glass-fill);
+	background-image: var(--glass-sheen);
+	box-shadow: var(--glass-rim), var(--shadow-sm);
+	-webkit-backdrop-filter: var(--glass-blur);
+	backdrop-filter: var(--glass-blur);
+}
+/* The play button on a card is a glass lens on the artwork. Blurred only while it shows: a
+   backdrop filter on every card in a grid costs whether or not it is visible. */
+.theme-glass [data-card-play] {
+	background-color: var(--glass-fill-strong);
+	background-image: var(--glass-sheen);
+	color: var(--foreground);
+	box-shadow: var(--glass-rim), var(--shadow-md);
+}
+.theme-glass .group:hover [data-card-play] {
+	-webkit-backdrop-filter: var(--glass-blur);
+	backdrop-filter: var(--glass-blur);
+}
+
+/* -- Controls -- */
+.theme-glass [data-slot='button'][data-variant='outline'],
+.theme-glass [data-slot='button'][data-variant='secondary'] {
+	border-color: transparent;
+	background-color: var(--glass-fill);
+	background-image: var(--glass-sheen);
+	box-shadow: var(--glass-rim), var(--shadow-xs);
+}
+.theme-glass [data-slot='button'][data-variant='outline']:hover,
+.theme-glass [data-slot='button'][data-variant='secondary']:hover {
+	background-color: var(--glass-fill-strong);
+}
+/* The prominent button keeps its tint and gets the same rim, as glass tinted with the accent. */
+.theme-glass [data-slot='button'][data-variant='default'] {
+	background-image: var(--glass-sheen);
+	box-shadow:
+		inset 0 1px 0 0 oklch(1 0 0 / 35%),
+		inset 0 0 0 0.5px oklch(0 0 0 / 10%),
+		var(--shadow-xs);
+}
+.theme-glass header[data-tauri-drag-region] button {
+	border-radius: 9999px;
+}
+.theme-glass [data-slot='input'],
+.theme-glass [data-slot='select-trigger'] {
+	border-color: transparent;
+	background-color: var(--muted);
+}
+.theme-glass [data-slot='input']:not(.rounded-full),
+.theme-glass [data-slot='select-trigger'] {
+	border-radius: 0.5rem;
+}
+.theme-glass [data-slot='input']:focus-visible,
+.theme-glass [data-slot='select-trigger']:focus-visible {
+	box-shadow: 0 0 0 3.5px color-mix(in oklab, var(--primary) 45%, transparent);
+}
+
+/* macOS switches: a capsule in the accent, a white knob with a shadow. As in the Material
+   rules, the knob's Tailwind `translate` is cleared and it moves by transform alone. */
+.theme-glass [data-slot='switch'][data-size='default'] {
+	width: 2.375rem;
+	height: 1.375rem;
+	border: 0;
+	padding: 2px;
+}
+.theme-glass [data-slot='switch'][data-state='unchecked'] {
+	background: oklch(0 0 0 / 12%);
+}
+.dark.theme-glass [data-slot='switch'][data-state='unchecked'] {
+	background: oklch(1 0 0 / 18%);
+}
+.theme-glass [data-slot='switch'][data-state='checked'] {
+	background: var(--primary);
+}
+.theme-glass [data-slot='switch'][data-size='default'] [data-slot='switch-thumb'] {
+	width: 1.125rem;
+	height: 1.125rem;
+	translate: 0;
+	background: oklch(1 0 0);
+	box-shadow:
+		0 1px 3px oklch(0 0 0 / 25%),
+		0 0 0 0.5px oklch(0 0 0 / 6%);
+	transition: transform 220ms cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.theme-glass [data-slot='switch'][data-size='default'][data-state='checked'] [data-slot='switch-thumb'] {
+	transform: translateX(1rem);
+}
+
+.theme-glass [data-slot='slider-track'][data-orientation='horizontal'] {
+	height: 4px;
+	background-color: var(--secondary);
+}
+.theme-glass [data-slot='slider-thumb'] {
+	width: 1.125rem;
+	height: 1.125rem;
+	border: 0;
+	background: oklch(1 0 0);
+	box-shadow:
+		0 1px 4px oklch(0 0 0 / 28%),
+		0 0 0 0.5px oklch(0 0 0 / 8%);
+}
+.theme-glass input[type='range'].range::-webkit-slider-thumb {
+	margin-top: -5px;
+	width: 14px;
+	height: 14px;
+	background: oklch(1 0 0);
+	box-shadow:
+		0 1px 3px oklch(0 0 0 / 30%),
+		0 0 0 0.5px oklch(0 0 0 / 10%);
+}
+
+/* -- Settings: System Settings' grouped lists -- */
+.theme-glass [data-settings-nav] {
+	background: transparent;
+	border-right-color: var(--border);
+}
+.theme-glass [data-settings-nav] button {
+	border-radius: 0.5rem;
+}
+.theme-glass [data-settings-nav] button[aria-current='true'] {
+	background: var(--primary);
+	color: var(--primary-foreground);
+	box-shadow: none;
+	--tw-ring-shadow: 0 0 #0000;
+}
+.theme-glass [data-settings-nav] button[aria-current='true'] svg {
+	color: var(--primary-foreground);
+}
+.theme-glass [data-slot='dialog-content'] section > [data-settings-card] {
+	border-color: transparent;
+	border-radius: 0.75rem;
+	background: color-mix(in oklab, var(--foreground) 4%, transparent);
+}
+.theme-glass [data-settings-aside] {
+	background: transparent;
+}
+
+/* -- The pages: Apple Music's shelves, cards and lists -- */
+/* Section titles carry no glyph, at the system's title size; "See all" in the accent. */
+.theme-glass [data-section-heading] > svg {
+	display: none;
+}
+.theme-glass [data-section-heading] h2 {
+	font-size: 1.375rem;
+	font-weight: 700;
+}
+.theme-glass [data-section-heading] > button:last-child:not(.rounded-full) {
+	color: var(--primary);
+	font-size: 0.8125rem;
+}
+
+/* Glass capsules: the mood and filter chips, "Play all", and the round buttons over the page. */
+.theme-glass button.rounded-full.bg-foreground\/5,
+.theme-glass [data-section-heading] button.rounded-full,
+.theme-glass [data-app-main] header button.rounded-full.border {
+	border-color: transparent;
+	background-color: var(--glass-fill);
+	background-image: var(--glass-sheen);
+	color: var(--foreground);
+	box-shadow: var(--glass-rim), var(--shadow-xs);
+}
+.theme-glass button.rounded-full.bg-foreground\/5:hover,
+.theme-glass [data-section-heading] button.rounded-full:hover,
+.theme-glass [data-app-main] header button.rounded-full.border:hover {
+	background-color: var(--glass-fill-strong);
+}
+.theme-glass [data-section-heading] button.rounded-full {
+	color: var(--primary);
+}
+/* A selected chip, the floating play button: glass tinted with the accent. */
+.theme-glass button.rounded-full.bg-primary:not([data-card-play]) {
+	background-image: var(--glass-sheen);
+	box-shadow:
+		inset 0 1px 0 0 oklch(1 0 0 / 35%),
+		inset 0 0 0 0.5px oklch(0 0 0 / 10%),
+		var(--shadow-sm);
+}
+/* Lenses over artwork: the shelf's arrows and a card's ⋯. */
+.theme-glass .group\/shelf > button.rounded-full,
+.theme-glass [data-ctx] button.rounded-full.bg-background\/90 {
+	border-color: transparent;
+	background-color: var(--glass-fill-strong);
+	background-image: var(--glass-sheen);
+	box-shadow: var(--glass-rim), var(--shadow-md);
+}
+
+/* Cards: the artwork is the card. No hover plate, a hairline round the cover, the cover dims. */
+.theme-glass [data-media-card] > [role='button']:hover {
+	background: transparent;
+}
+.theme-glass [data-media-card] .aspect-square:not(.rounded-full),
+.theme-glass [data-media-card] .shadow-xl:not(.rounded-full) {
+	border-radius: 0.625rem;
+}
+.theme-glass [data-media-card] .aspect-square {
+	outline: 0.5px solid var(--border);
+	outline-offset: -0.5px;
+}
+.theme-glass [data-media-card]:hover .aspect-square img {
+	filter: brightness(0.86);
+}
+
+/* "Add a shortcut": a glass tile rather than a dashed drop box. */
+.theme-glass [data-app-main] button.border-dashed {
+	border-style: solid;
+	border-color: transparent;
+	background-color: var(--muted);
+	box-shadow: var(--glass-rim);
+}
+.theme-glass [data-app-main] button.border-dashed .border-dashed {
+	border-style: solid;
+	border-color: transparent;
+	background: var(--secondary);
+	color: var(--primary);
+}
+
+/* Song lists: grey rows under the pointer, as in Music, not accent-tinted ones. */
+.theme-glass [data-track-row] {
+	border-radius: 0.5rem;
+}
+.theme-glass [data-track-row]:hover {
+	background: var(--muted);
+}
+
+/* -- Type: SF's display tracking on the big titles -- */
+.theme-glass h1 {
+	letter-spacing: -0.022em;
+}
+.theme-glass h2,
+.theme-glass .font-heading {
+	letter-spacing: -0.015em;
+}
+.theme-glass {
+	-webkit-font-smoothing: antialiased;
+}
+
+/* Artwork tint: the base rules above make every fill opaque, which would paint over the glass.
+   Same fills only (see the comment on the base rules), kept translucent here. (0,3,1) beats the
+   base light rule on order and the dark one on specificity. */
+html.art-tint.theme-glass:not(.dark) {
+	--popover: oklch(0.995 0.01 var(--art-h) / 72%);
+	--secondary: oklch(0.5 0.08 var(--art-h) / 10%);
+	--muted: oklch(0.5 0.06 var(--art-h) / 8%);
+	--sidebar: oklch(1 0 0 / 0%);
+	--sidebar-accent: oklch(0.5 0.08 var(--art-h) / 12%);
+}
+html.art-tint.dark.theme-glass {
+	--popover: oklch(0.225 0.038 var(--art-h) / 72%);
+	--secondary: oklch(0.8 0.06 var(--art-h) / 12%);
+	--muted: oklch(0.8 0.05 var(--art-h) / 10%);
+	--sidebar: oklch(0 0 0 / 0%);
+	--sidebar-accent: oklch(0.8 0.06 var(--art-h) / 14%);
+}

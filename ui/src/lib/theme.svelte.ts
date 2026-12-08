@@ -24,6 +24,7 @@ import {
 	startMatugenWatcher,
 	stopMatugenWatcher
 } from './api';
+import { initGlass, setGlass } from './fork/glass.svelte'; // Fork: Liquid Glass
 
 export type ThemeId =
 	| 'default'
@@ -33,7 +34,8 @@ export type ThemeId =
 	| 'neon'
 	| 'breeze'
 	| 'amoled'
-	| 'material';
+	| 'material'
+	| 'glass'; // Fork: Liquid Glass, macOS 26+ (fork/glass.svelte.ts)
 
 // `color` is just the picker swatch.
 type Theme = { id: ThemeId; label: string; color: string };
@@ -46,7 +48,8 @@ export const THEMES: Theme[] = [
 	{ id: 'neon', label: 'Neon', color: 'oklch(0.6726 0.2904 341.4084)' },
 	{ id: 'breeze', label: 'Breeze', color: 'oklch(0.7227 0.1920 149.5793)' },
 	{ id: 'amoled', label: 'AMOLED', color: 'oklch(0 0 0)' },
-	{ id: 'material', label: 'Material You', color: 'oklch(0.4955 0.1305 293.7091)' }
+	{ id: 'material', label: 'Material You', color: 'oklch(0.4955 0.1305 293.7091)' },
+	{ id: 'glass', label: 'Liquid Glass', color: 'oklch(0.603 0.218 257.4)' } // Fork
 ];
 
 // A removed accent preset falls back to the default palette, carrying its colour over as a custom
@@ -274,6 +277,7 @@ function apply(): void {
 	);
 	root.classList.remove(...PALETTE_CLASSES, TINT_CLASS);
 	root.classList.add(`theme-${t.id}`); // 'default' has no rule: :root/.dark are its tokens
+	setGlass(t.id === 'glass'); // Fork
 
 	// The Matugen palette brings its own accent (its stylesheet sets it), so the custom one steps aside.
 	if (custom.accent && !appearance.matugen) setAccentVars(custom.accent);
@@ -626,6 +630,7 @@ export function initTheme(): void {
 	} catch {
 		// unparseable — keep the defaults
 	}
+	initGlass(() => applyTheme('default')); // Fork: before the first apply
 	apply();
 	if (appearance.matugen) syncMatugen();
 	// Async (each file needs its URL granted first), so the app paints in the fallback font for a

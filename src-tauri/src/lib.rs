@@ -13,6 +13,7 @@ mod devicelink;
 mod diagnostics;
 mod discord;
 mod downloads; // Fork: configurable song downloading + auto-download
+mod glass; // Fork: Liquid Glass theme
 mod hotkeys;
 mod http;
 mod import;
@@ -980,6 +981,13 @@ pub fn run() {
         );
     }
 
+    // Fork: the Liquid Glass theme's NSGlassEffectView (glass.rs). Its own JS commands stay
+    // unreachable: no capability grants them, the UI goes through `glass_set`.
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.plugin(tauri_plugin_liquid_glass::init());
+    }
+
     builder
         // The hidden cipher webview's document (webview.rs). A registered scheme, because a
         // `data:` URL is not a document WebView2 will navigate to.
@@ -1811,8 +1819,12 @@ pub fn run() {
             downloads::commands::downloads_unwatch_playlist,
             downloads::commands::downloads_sync_watched,
             downloads::commands::downloads_on_song_saved,
+            // Fork: Liquid Glass theme (src-tauri/src/glass.rs).
+            glass::glass_supported,
+            glass::glass_set,
         ]))
         .on_window_event(|window, event| {
+            glass::on_window_event(window, event); // Fork: Liquid Glass corners
             // Windows/Linux do not tell the page about minimize/restore.
             match event {
                 tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_) => {
