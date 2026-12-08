@@ -13,6 +13,7 @@ mod devicelink;
 mod diagnostics;
 mod discord;
 mod downloads; // Fork: configurable song downloading + auto-download
+mod glass; // Fork: Liquid Glass theme
 mod hotkeys;
 mod http;
 mod import;
@@ -1811,8 +1812,12 @@ pub fn run() {
             downloads::commands::downloads_unwatch_playlist,
             downloads::commands::downloads_sync_watched,
             downloads::commands::downloads_on_song_saved,
+            // Fork: Liquid Glass theme (src-tauri/src/glass.rs).
+            glass::glass_supported,
+            glass::glass_set,
         ]))
         .on_window_event(|window, event| {
+            glass::on_window_event(window, event); // Fork: Liquid Glass corners
             // Windows/Linux do not tell the page about minimize/restore.
             match event {
                 tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_) => {

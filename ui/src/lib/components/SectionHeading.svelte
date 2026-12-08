@@ -33,7 +33,8 @@
 	const more = $derived(moreLabel ?? t('common.see_all'));
 </script>
 
-<div class="mb-4 flex items-center gap-2.5">
+<!-- Fork: data-section-heading, for the Liquid Glass theme's rules. -->
+<div class="mb-4 flex items-center gap-2.5" data-section-heading>
 	{#if icon}
 		<!-- Keyed: HugeiconsIcon freezes `icon` at mount, and a shelf can settle on a different kind
 		     once its items arrive. -->

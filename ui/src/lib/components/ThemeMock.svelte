@@ -322,4 +322,43 @@
 	.mock.theme-material .play {
 		border-radius: calc(var(--radius) * var(--k) * 1.1);
 	}
+	/* Fork: Liquid Glass. A miniature can't sit on the real glass, so it gets a wallpaper under a
+	   frosted wash, and the shell parts go see-through to it the way layout.css does in the app. */
+	.mock.theme-glass {
+		background:
+			linear-gradient(oklch(1 0 0 / 55%), oklch(1 0 0 / 55%)),
+			radial-gradient(circle at 15% 20%, oklch(0.72 0.17 250), transparent 55%),
+			radial-gradient(circle at 85% 85%, oklch(0.75 0.16 330), transparent 55%),
+			oklch(0.82 0.08 200);
+	}
+	.mock.theme-glass.dark {
+		background:
+			linear-gradient(oklch(0 0 0 / 55%), oklch(0 0 0 / 55%)),
+			radial-gradient(circle at 15% 20%, oklch(0.5 0.17 250), transparent 55%),
+			radial-gradient(circle at 85% 85%, oklch(0.5 0.16 330), transparent 55%),
+			oklch(0.35 0.06 200);
+	}
+	.mock.theme-glass .side {
+		margin: 0.5em;
+		border-right-color: transparent;
+		border-radius: calc(var(--radius) * 1.1);
+		background-color: var(--glass-fill);
+		background-image: var(--glass-sheen);
+		box-shadow: var(--glass-rim);
+	}
+	.mock.theme-glass .main {
+		margin: 0 0.5em 0.5em 0;
+		background: var(--glass-page);
+		border-radius: calc(var(--radius) * 1.1);
+		box-shadow: 0 0 0 0.5px var(--border);
+	}
+	.mock.theme-glass .bar {
+		margin: 0 0.5em 0.5em;
+		padding-block: 0.5em;
+		border-top-color: transparent;
+		border-radius: 999px;
+		background-color: var(--glass-fill);
+		background-image: var(--glass-sheen);
+		box-shadow: var(--glass-rim);
+	}
 </style>

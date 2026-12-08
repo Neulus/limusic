@@ -20,3 +20,4 @@ export {
 export { downloadsOnSongSaved } from './downloads';
 export { ft } from './i18n';
 export { forkTabs, takeForkSettingsTab, openForkSettings } from './nav';
+export { themeOffered } from './glass.svelte';

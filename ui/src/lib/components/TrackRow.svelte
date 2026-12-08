@@ -241,10 +241,12 @@
      for every row, which Chromium re-walks on every frame it composites. Measured in Chromium at 4x
      CPU throttling (`ui/perf/scroll.mjs`), frames over 20 ms across a wheel gesture: queue panel
      50% -> 6%, Library > Songs 14% -> 1%. Hover still lands, it just lands at once. -->
+<!-- Fork: data-track-row, for the Liquid Glass theme's rules. -->
 <div
 	role="button"
 	tabindex="0"
 	data-ctx
+	data-track-row
 	onclick={clickRow}
 	onkeydown={onKey}
 	data-selection-key={selectionKey}

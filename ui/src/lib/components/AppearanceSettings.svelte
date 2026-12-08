@@ -31,6 +31,7 @@
 	import * as Popover from '$lib/components/ui/popover';
 	import ColorPicker from '$lib/components/ColorPicker.svelte';
 	import ThemeMock from '$lib/components/ThemeMock.svelte';
+	import { themeOffered } from '$lib/fork'; // Fork: Liquid Glass
 	import { LEVELS as ZOOM_LEVELS, setZoom, zoom } from '$lib/zoom.svelte';
 	import { playback, toast } from '$lib/player.svelte';
 	import { thumb } from '$lib/thumb';
@@ -316,7 +317,8 @@
 				     palette in full. Each swatch carries the palette's own classes, so it is the
 				     preset's background and accent whatever is applied on top. -->
 				<div class="flex flex-wrap gap-2 p-4" role="group" aria-label={t('a11y.theme')}>
-					{#each THEMES as th (th.id)}
+					<!-- Fork: Liquid Glass only where it can be shown. -->
+					{#each THEMES.filter(themeOffered) as th (th.id)}
 						<button
 							type="button"
 							onclick={() => applyTheme(th.id)}
