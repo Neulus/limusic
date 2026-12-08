@@ -981,13 +981,6 @@ pub fn run() {
         );
     }
 
-    // Fork: the Liquid Glass theme's NSGlassEffectView (glass.rs). Its own JS commands stay
-    // unreachable: no capability grants them, the UI goes through `glass_set`.
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder.plugin(tauri_plugin_liquid_glass::init());
-    }
-
     builder
         // The hidden cipher webview's document (webview.rs). A registered scheme, because a
         // `data:` URL is not a document WebView2 will navigate to.

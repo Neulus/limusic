@@ -47,12 +47,12 @@ shared cache is the optional server below, so friends don't pay twice for the sa
 
 ## Liquid Glass theme
 
-**Settings ▸ Appearance ▸ Liquid Glass**, offered on macOS 26 and later only. The window sits on a
-native `NSGlassEffectView` ([tauri-plugin-liquid-glass](https://github.com/hkandala/tauri-plugin-liquid-glass)):
-titlebar, sidebar and the frame around the page are see-through to it, the page is an opaque
-rounded sheet inside it, and the player bar, panels, dialogs and menus float above as glass. The
-main window stays opaque under every other theme; `glass.rs` makes it transparent only while the
-theme is on. The mini player gets its own glass card.
+**Settings ▸ Appearance ▸ Liquid Glass**, offered on macOS 26 and later only. `glass.rs` inserts a
+native `NSGlassEffectView` beneath the webview via `objc2`: titlebar, sidebar and the frame around
+the page are see-through to it, the page is a tinted translucent glass pane inside it, and the
+player bar, panels, dialogs and menus float above as glass. The main window stays opaque under
+every other theme; `glass.rs` makes it transparent only while the theme is on. The mini player
+gets its own glass card.
 
 ## Building
 

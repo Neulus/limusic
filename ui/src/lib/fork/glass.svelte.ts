@@ -33,7 +33,7 @@ function sync(): void {
 			const want = { on: wanted, appearance: wanted ? forced : null };
 			if (want.on === applied.on && want.appearance === applied.appearance) return;
 			const on = await invoke<boolean>('glass_set', want);
-			applied = { on, appearance: want.appearance };
+			applied = { on, appearance: on ? want.appearance : null };
 			// The theme may have moved on while the call was in flight.
 			document.documentElement.classList.toggle(LIVE_CLASS, on && wanted);
 			if (want.on && !on) onUnsupported();

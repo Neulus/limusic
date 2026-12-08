@@ -1631,19 +1631,15 @@ input[type='range'].range:active::-webkit-slider-thumb {
 /* --- Fork: Liquid Glass (macOS 26+) ---
    A macOS 26 skin on real Liquid Glass. The window itself is a native NSGlassEffectView under the
    webview (src-tauri/src/glass.rs): the titlebar, the sidebar and the frame around the page are
-   see-through to it, so the desktop shows through refracted. The page floats in that glass as a
-   rounded opaque sheet; the player bar, panels, dialogs and menus float above as glass
-   capsules and cards. Inside the page, glass that sits over content (pinned headers, the card play
-   buttons, the search field) is CSS glass: a backdrop blur with Apple's rim and sheen, the native
-   view can only sit behind the whole window.
+   see-through to it, so the desktop shows through refracted. The page sits in that glass as a
+   tinted translucent pane (`--glass-page`); the player bar, panels, dialogs and menus float above
+   as glass capsules and cards. Inside the page, glass that sits over content (pinned headers, the
+   card play buttons, the search field) is CSS glass: a backdrop blur with Apple's rim and sheen,
+   since the native view can only sit behind the whole window.
 
-   Why the page stays opaque: a translucent --background lets every page show through whatever
-   covers it (pinned headers, the now-playing view), and text over an unknown wallpaper can't be
-   kept legible.
-
-   The see-through rules wait for `glass-live`, which fork/glass.svelte.ts sets once Rust reports
-   the glass is up. Without it (before that, or where it can't be shown) the shell paints opaque
-   from the tokens below, so the theme never shows the bare desktop.
+   Why `--background` stays solid: `text-background` labels and rings read it as ink, and before
+   `glass-live` settles (or where glass can't be shown) the shell paints opaque from these tokens,
+   so the theme never shows the bare desktop.
 
    Neutrals are black or white at low alpha rather than greys: they sit on glass and on the page
    alike and have to read as a layer on both. The accent is the system blue, the font the system
