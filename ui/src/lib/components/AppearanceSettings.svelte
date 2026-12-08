@@ -34,6 +34,8 @@
 	import { themeOffered } from '$lib/fork'; // Fork: Liquid Glass
 	import { LEVELS as ZOOM_LEVELS, setZoom, zoom } from '$lib/zoom.svelte';
 	import { playback, toast } from '$lib/player.svelte';
+	import { link } from '$lib/link.svelte';
+	import { linkSetMatchTheme } from '$lib/api';
 	import { thumb } from '$lib/thumb';
 	import { appIcon, chooseAppIcon } from '$lib/appicon.svelte';
 	import { t, type TranslationKey } from '$lib/i18n.svelte';
@@ -342,6 +344,13 @@
 					desc: t('settings.themes.mode_hint'),
 					below: modePicker
 				})}
+				{#if link.status !== 'off'}
+					{@render row({
+						title: t('settings.themes.match'),
+						desc: t('settings.themes.match_hint'),
+						control: matchSwitch
+					})}
+				{/if}
 			</div>
 		</section>
 
@@ -697,6 +706,13 @@
 	</div>
 {/snippet}
 
+{#snippet matchSwitch()}<Switch
+		checked={link.matchTheme}
+		onCheckedChange={(on) => {
+			link.matchTheme = on;
+			linkSetMatchTheme(on).catch((e) => toast.error(String(e)));
+		}}
+	/>{/snippet}
 {#snippet artworkAccentSwitch()}<Switch
 		checked={appearance.artworkAccent}
 		disabled={appearance.matugen}
