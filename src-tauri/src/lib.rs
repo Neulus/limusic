@@ -3,6 +3,7 @@
 mod ai;
 mod appicon;
 mod audioproxy;
+mod auto_backup;
 mod autopause;
 mod backup;
 mod blocked;
@@ -1302,6 +1303,9 @@ pub fn run() {
             ai::init(&handle, &data_dir, app_state.clone());
             recs::init(&app_state); // Fork: region fallback cache + probe.
             downloads::init(&handle, app_state.clone()); // Fork: song downloader + auto-download.
+            let automatic_backup = Arc::new(auto_backup::AutoBackup::new(&db));
+            app.manage(automatic_backup.clone());
+            auto_backup::start(handle.clone(), automatic_backup, db.clone());
 
             app_state.set_auto_pause_enabled(
                 app_state.db.get_setting("auto_pause_other_audio").as_deref() == Some("true"),
@@ -1796,6 +1800,9 @@ pub fn run() {
             commands::backup_live,
             commands::backup_manifest,
             commands::backup_restore,
+            auto_backup::auto_backup_status,
+            auto_backup::set_auto_backup,
+            auto_backup::sync_auto_backup_web_prefs,
             commands::lastfm_connect,
             commands::lastfm_disconnect,
             commands::lastfm_status,
