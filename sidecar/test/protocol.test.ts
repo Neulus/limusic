@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PI_AI_VERSION } from "@earendil-works/pi-ai";
 import type { Subprocess } from "bun";
 import {
   diagnoseTargetScript,
@@ -151,7 +152,7 @@ describe("limusic-ai protocol", () => {
   test("hello reports sidecar and pi-ai versions", async () => {
     const result = await sidecar.ok<{ version: string; piAi: string }>("hello");
     expect(result.version).toBe("0.1.0");
-    expect(result.piAi).toBe("1.6.1");
+    expect(result.piAi).toBe(PI_AI_VERSION);
   });
 
   test("providers lists openai-codex with OAuth and a default model", async () => {
