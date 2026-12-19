@@ -664,18 +664,24 @@ impl Player {
     /// Finish an overlap that is still running, so the deck fading out is free to load the track
     /// the user just picked. The ramp thread owns that teardown, hence the wait: `fading` only
     /// clears after it has stopped the deck.
+    ///
+    /// A few ms in practice, but the ramp only looks for the cancel between steps, and a volume
+    /// write or the outgoing deck's `stop` can stall behind its audio thread (400 ms measured, see
+    /// the ramp). 200 ms ran out on a loaded CI runner, and running out turns the skip into a hard
+    /// cut, so the bound is generous: it only costs anything when the teardown really is slow.
     fn settle_fade(&self) {
         if !self.decks.fading.load(Ordering::Acquire) {
             return;
         }
         self.cancel_fade();
-        for _ in 0..40 {
-            if !self.decks.fading.load(Ordering::Acquire) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while self.decks.fading.load(Ordering::Acquire) {
+            if std::time::Instant::now() >= deadline {
+                tracing::warn!("a fade did not settle in time, switching tracks directly");
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        tracing::warn!("a fade did not settle in time, switching tracks directly");
     }
 
     /// How long a manual change should overlap, or `None` for the hard cut.
