@@ -654,34 +654,33 @@ impl Player {
     }
 
     /// Whether this change should overlap at all: crossfade is on, and there is a track playing
-    /// to fade out of.
+    /// to fade out of. A running fade counts as playing even before its incoming deck is
+    /// unpaused: `start_crossfade` publishes `fading` first (on Linux the deck also changes audio
+    /// output and seeks before it starts), and in that window the outgoing track is what is heard.
+    /// [`Self::settle_fade`] waits the swap out, so [`Self::manual_fade_len`] then reads the
+    /// incoming deck's settled `pause`.
     fn wants_manual_fade(&self) -> bool {
         self.decks.crossfade_ms.load(Ordering::Relaxed) > 0
             && !self.is_idle()
-            && !self.mpv().get_property::<bool>("pause").unwrap_or(true)
+            && (self.decks.fading.load(Ordering::Acquire)
+                || !self.mpv().get_property::<bool>("pause").unwrap_or(true))
     }
 
     /// Finish an overlap that is still running, so the deck fading out is free to load the track
     /// the user just picked. The ramp thread owns that teardown, hence the wait: `fading` only
     /// clears after it has stopped the deck.
-    ///
-    /// A few ms in practice, but the ramp only looks for the cancel between steps, and a volume
-    /// write or the outgoing deck's `stop` can stall behind its audio thread (400 ms measured, see
-    /// the ramp). 200 ms ran out on a loaded CI runner, and running out turns the skip into a hard
-    /// cut, so the bound is generous: it only costs anything when the teardown really is slow.
     fn settle_fade(&self) {
         if !self.decks.fading.load(Ordering::Acquire) {
             return;
         }
         self.cancel_fade();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while self.decks.fading.load(Ordering::Acquire) {
-            if std::time::Instant::now() >= deadline {
-                tracing::warn!("a fade did not settle in time, switching tracks directly");
+        for _ in 0..40 {
+            if !self.decks.fading.load(Ordering::Acquire) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        tracing::warn!("a fade did not settle in time, switching tracks directly");
     }
 
     /// How long a manual change should overlap, or `None` for the hard cut.
