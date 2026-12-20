@@ -18,8 +18,11 @@ vibe coded slop soft fork. other thingamajigs are all the same.
 ## new fns
 
 - vibed connector to [pi-ai](https://github.com/earendil-works/pi/tree/main/packages/ai) for slop lyrics translation and caching things
+- convert any lyrics to word-synced lyrics regardless of language. check out the model: https://huggingface.co/neulus/affogato
+  - plus kinda intellegent lyrics selection based on the audio too
 - somewhat tried to fix yt music recommendations and search in yt music free unavailable region (but audio can be played)
 - donwload moooousic to local
+- liquid glass! (thanks [@logixism](https://github.com/logixism))
 
 ## maintainability 
 
