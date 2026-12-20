@@ -20,6 +20,7 @@ export type SettingsTab =
 	| 'devices'
 	| 'downloads' // fork: song downloads ($lib/fork), rows not indexed
 	| 'ai' // fork: AI translation ($lib/fork), rows not indexed
+	| 'align' // fork: lyrics aligner ($lib/fork), rows not indexed
 	| 'data'
 	| 'about';
 

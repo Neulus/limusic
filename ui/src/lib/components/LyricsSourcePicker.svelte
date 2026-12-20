@@ -38,6 +38,7 @@
 	import { REPORT_REASONS, creditNames, feedbackErrorKey, nextVote, withVote } from '$lib/limusic';
 	import { link } from '$lib/link.svelte';
 	import { draftKey, unpackDraft, wordsTimed } from '$lib/lyricsedit';
+	import { LyricsAutoSync } from '$lib/fork';
 
 	let {
 		lyrics,
@@ -364,7 +365,7 @@
 		side="top"
 		align="start"
 		sideOffset={8}
-		class="max-h-[min(40rem,var(--bits-popover-content-available-height))] w-[22rem] max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
+		class="max-h-[min(40rem,var(--bits-popover-content-available-height))] w-[22rem] max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto p-0"
 	>
 		<div class="flex items-start gap-3 border-b px-4 pb-3 pt-3.5">
 			<div class="min-w-0 flex-1">
@@ -384,7 +385,7 @@
 		</div>
 
 		<div
-			class="min-h-0 flex-1 overflow-y-auto p-1.5"
+			class="min-h-16 flex-1 overflow-y-auto p-1.5"
 			role="radiogroup"
 			aria-label={t('lyrics.sources_title')}
 		>
@@ -514,6 +515,10 @@
 				{/each}
 			</div>
 		</div>
+
+		{#if lyrics && !lyrics.instrumental && lyrics.lines.some((line) => line.text.trim())}
+			<LyricsAutoSync {lyrics} videoId={track.videoId} onclose={() => (open = false)} />
+		{/if}
 
 		{#if lyrics?.synced}
 			<div class="flex items-center gap-3 border-t px-4 py-3">

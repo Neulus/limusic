@@ -236,11 +236,13 @@ pub async fn get_lyrics(
     source: Option<String>,
 ) -> Result<Option<Lyrics>, String> {
     let ai = crate::ai::Hook::new(&req, source.is_some());
+    let mut align = crate::align::Hook::new(&req, source.is_some()); // Fork: aligner word timing
     let lyrics = match source {
         Some(id) => preview(state, req, &id).await?,
-        None => cached_or_fetched(state, req).await,
+        None => lookup(state, req, Some(&mut align)).await,
     };
     Ok(lyrics.map(|mut l| {
+        align.merge(state, &mut l); // Fork: before romanize, which times readings from words
         crate::romanize::fill(&mut l);
         ai.merge(state, &mut l);
         l
@@ -253,6 +255,14 @@ pub async fn get_raw_lyrics(state: &AppState, req: LyricsRequest) -> Option<Lyri
     cached_or_fetched(state, req).await
 }
 
+/// Commit the exact provider response selected, before any display-only enrichment.
+pub(crate) fn keep_source(state: &AppState, video_id: &str, l: &mut Lyrics) {
+    l.pinned = true;
+    if let Ok(json) = serde_json::to_string(l) {
+        state.db.put_lyrics(video_id, Some(&json), now_secs());
+    }
+}
+
 /// The source picker's choice for one song. `Some(id)`: that provider's lyrics, kept for the song
 /// (a miss leaves what was there). `None`: forget the choice and let the list decide again.
 pub async fn choose_source(
@@ -262,20 +272,19 @@ pub async fn choose_source(
 ) -> Option<Lyrics> {
     let video_id = req.video_id.clone();
     let ai = crate::ai::Hook::new(&req, false);
+    let mut align = crate::align::Hook::new(&req, false); // Fork: aligner word timing
     let mut lyrics = match source {
         Some(id) => {
             let mut l = preview(state, req, &id).await.ok().flatten()?;
-            l.pinned = true;
-            if let Ok(json) = serde_json::to_string(&l) {
-                state.db.put_lyrics(&video_id, Some(&json), now_secs());
-            }
+            keep_source(state, &video_id, &mut l);
             l
         }
         None => {
             state.db.delete_lyrics(&video_id);
-            cached_or_fetched(state, req).await?
+            lookup(state, req, Some(&mut align)).await?
         }
     };
+    align.merge(state, &mut lyrics); // Fork: before romanize, which times readings from words
     crate::romanize::fill(&mut lyrics);
     ai.merge(state, &mut lyrics);
     Some(lyrics)
@@ -461,6 +470,14 @@ pub async fn set_offset(state: &AppState, video_id: &str, offset_ms: i64) {
 }
 
 async fn cached_or_fetched(state: &AppState, req: LyricsRequest) -> Option<Lyrics> {
+    lookup(state, req, None).await
+}
+
+async fn lookup(
+    state: &AppState,
+    req: LyricsRequest,
+    align: Option<&mut crate::align::Hook>,
+) -> Option<Lyrics> {
     let now = now_secs();
     let video_id = req.video_id.clone();
     let twin = song_of_video(state, &req).await;
@@ -478,7 +495,7 @@ async fn cached_or_fetched(state: &AppState, req: LyricsRequest) -> Option<Lyric
     }
     let (lyrics, cacheable) = match twin {
         Some((song, segments)) => on_video(state, &req, song, &segments).await,
-        None => fetch(state, req).await,
+        None => fetch(state, req, align).await,
     };
     if cacheable {
         let json = lyrics.as_ref().and_then(|l| serde_json::to_string(l).ok());
@@ -610,7 +627,11 @@ fn apply_recheck(
 
 /// One provider on its own, uncached. `next()` only when that provider needs it (YouTube's browseId)
 /// or the length is unknown: the picker previews every provider at once, and they'd all ask.
-async fn preview(state: &AppState, req: LyricsRequest, id: &str) -> Result<Option<Lyrics>, String> {
+pub(crate) async fn preview(
+    state: &AppState,
+    req: LyricsRequest,
+    id: &str,
+) -> Result<Option<Lyrics>, String> {
     let Some((song, segments)) = song_of_video(state, &req).await else {
         return preview_as(state, req, id).await;
     };
@@ -813,29 +834,54 @@ fn onto_video(mut l: Lyrics, segments: &[innertube::Segment]) -> Lyrics {
 /// known (the fuzzy providers land on wrong *cuts* without it, lyrics seconds off the audio) or the
 /// provider matched the video itself; a miss only when some provider answered rather than merely
 /// erroring (offline must not poison the cache with a 24h "no lyrics").
-async fn fetch(state: &AppState, mut req: LyricsRequest) -> (Option<Lyrics>, bool) {
+async fn fetch(
+    state: &AppState,
+    mut req: LyricsRequest,
+    align: Option<&mut crate::align::Hook>,
+) -> (Option<Lyrics>, bool) {
     let next = resolve(state, &mut req).await;
     if let Err(e) = &next {
         tracing::debug!(error = %e, "lyrics: next() failed");
     }
-    let (req, next) = (&req, &next);
+    let candidates = align.and_then(|hook| hook.collect_providers(state));
+    let query = Arc::new((req, next));
+    let req = &query.0;
     let cacheable =
         |id: &str| req.duration.is_some() || matches!(id, "youtube" | "unison" | "limusic");
     let prefer_words = state.db.get_setting("lyrics_prefer_words").as_deref() == Some("true");
 
     // Provider i starts at i × STAGGER instead of after provider i-1 answers (#482): a song with no
     // synced lyrics anywhere used to wait on every provider in turn, ~10s. Answers are still read
-    // in the user's order, and dropping `answers` on a hit cancels whatever is in flight or unsent.
+    // in the user's order. Audio selection needs every source: skip the stagger, forward
+    // raw answers in arrival order and let outstanding requests finish for the worker.
     let started = std::time::Instant::now();
     let mut answers: FuturesOrdered<_> =
         start_slots(provider_order(state.db.get_setting("lyrics_providers").as_deref()))
             .into_iter()
-            .map(|(id, slot)| async move {
-                tokio::time::sleep(STAGGER * slot).await;
-                let answer = tokio::time::timeout(PROVIDER_BUDGET, ask(id, state, req, next))
-                    .await
-                    .unwrap_or_else(|_| Err("timed out".into()));
-                (id, answer)
+            .map(|(id, slot)| {
+                let app = state.app.clone();
+                let query = query.clone();
+                let tx = candidates.clone();
+                async move {
+                    if tx.is_none() {
+                        tokio::time::sleep(STAGGER * slot).await;
+                    }
+                    let state = app.state::<Arc<AppState>>();
+                    let started = std::time::Instant::now();
+                    let answer =
+                        tokio::time::timeout(PROVIDER_BUDGET, ask(id, &state, &query.0, &query.1))
+                            .await
+                            .unwrap_or_else(|_| Err("timed out".into()));
+                    tracing::debug!(
+                        provider = id,
+                        ms = started.elapsed().as_millis() as u64,
+                        "lyrics: response"
+                    );
+                    if let (Some(tx), Ok(Some(l))) = (tx, &answer) {
+                        let _ = tx.send(l.clone());
+                    }
+                    (id, answer)
+                }
             })
             .collect();
 
@@ -852,6 +898,14 @@ async fn fetch(state: &AppState, mut req: LyricsRequest) -> (Option<Lyrics>, boo
         match answer {
             Ok(Some(l)) if settles(&l, prefer_words) => {
                 send_hint(state, req, &l);
+                if let Some(tx) = candidates {
+                    tauri::async_runtime::spawn(async move {
+                        tokio::select! {
+                            _ = tx.closed() => {}
+                            _ = async { while answers.next().await.is_some() {} } => {}
+                        }
+                    });
+                }
                 return (Some(l), cacheable(id));
             }
             Ok(Some(l)) if l.synced => {

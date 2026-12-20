@@ -74,7 +74,7 @@
 	import { listDrafts } from '$lib/lyricsedit';
 	import EnhancedLyricsSettings from '$lib/components/EnhancedLyricsSettings.svelte';
 	import LanguagePicker from '$lib/components/LanguagePicker.svelte';
-	import { AiSettings, DownloadSettings, RecsSettings, forkTabs, takeForkSettingsTab } from '$lib/fork';
+	import { AiSettings, AlignSettings, DownloadSettings, RecsSettings, forkTabs, takeForkSettingsTab } from '$lib/fork';
 
 	type TabId = SettingsTab;
 	const TABS = $derived<{ id: TabId; label: string; hint: string; icon: typeof Settings02Icon }[]>([
@@ -984,6 +984,8 @@
 					<DownloadSettings />
 				{:else if tab === 'ai'}
 					<AiSettings />
+				{:else if tab === 'align'}
+					<AlignSettings />
 				{:else if tab === 'themes'}
 					<AppearanceSettings />
 				{:else}

@@ -11,6 +11,7 @@ marked `Fork`.
 | `src-tauri/src/ai/`, `sidecar/` | AI lyric translation through [pi-ai](https://github.com/earendil-works/pi/tree/main/packages/ai) |
 | `src-tauri/src/downloads/` | Song downloading, configurable paths/formats/metadata tagging, offline playback, and auto-download |
 | `crates/translation-cache/` | Optional shared translation cache server |
+| `crates/lyric-align/`, `src-tauri/src/align/` | On-device lyrics timing: word-times lyrics by listening, and can pick the provider whose lyrics fit the song |
 | `ui/src/lib/fork/` | Fork settings, lyric translate control, fork strings (en, ko) |
 | `src-tauri/src/glass.rs`, `ui/src/lib/fork/glass.svelte.ts`, `.theme-glass` in `ui/src/routes/layout.css` | Liquid Glass theme (macOS 26+) |
 | `src-tauri/tauri.fork.conf.json` | Bundles the AI sidecar; points the updater at this fork |
@@ -44,6 +45,35 @@ Copilot, Gemini and plain API keys. Credentials stay in `<app data>/ai/auth.json
 Translations are cached per lyric and model: the lyric id is the SHA-256 of its normalised lines,
 so the same lyric from any source or video shares one translation. The local cache is SQLite; the
 shared cache is the optional server below, so friends don't pay twice for the same song.
+
+## Lyrics timing
+
+**Settings ▸ Lyrics timing**. A phone recognizer ([`neulus/affogato`](https://huggingface.co/neulus/affogato):
+the Whisper-small encoder with a phone head, exported to ONNX) listens to the
+playing song on this device and times its lyrics word by word. It runs on karaoke's ONNX Runtime
+(downloaded alone if karaoke never was) on the processor, or a graphics card: DirectML on
+Windows and WebGPU on Linux and Apple Silicon, with CoreML as the Mac fallback.
+
+- **Word sync:** off, plain text only, plain and line-synced lyrics, or all lyrics including those
+  that already have word timing. If average confidence across sung lines is below 0.2, the
+  entire song keeps its original timing. Plain text has no timing to fall back to.
+- **Auto-select lyrics:** every other enabled provider's lyrics are fetched while the song
+  is being listened to, and scored against the audio (forced-alignment fit, with a greedy phone
+  edit distance as a wrong-song gate). The lyric on screen is timed first and stays unless it is
+  another song, or another provider has *different* words (over 10% of phones) that fit clearly
+  better than the shown words, or another provider's copy of them, do; an ad-lib more or less never
+  switches, so the translation and the view don't reset mid-song for nothing. Once per song; a
+  source picked by hand is never overridden. Open the lyrics source menu to see **Auto-sync**
+  above the manual timing controls, retry a failed sync, or open timing settings.
+- **Model:** a folder, or a Hugging Face `owner/name[@revision]` downloaded on first use
+  (default: [`neulus/affogato`](https://huggingface.co/neulus/affogato)); the folder wins when
+  both match. Precision fp32 / fp16 / int8 / q4 (automatic: fp16 on a graphics card, int8 on the
+  processor).
+
+Lyrics become phones with tinyg2p (English, German, French, Spanish, Italian, Portuguese, Korean),
+IPADIC (Japanese), pinyin (Chinese) and uroman for everything else. Results are cached per video
+and lyric in the `align_cache` table; the model's frame scores for the last 40 songs are kept on
+disk, so a changed lyric is re-timed without listening again. Nothing is uploaded.
 
 ## Liquid Glass theme
 

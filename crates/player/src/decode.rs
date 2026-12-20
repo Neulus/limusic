@@ -18,6 +18,29 @@ pub fn decode_to_wav(
     // fills the disk with a multi-GB WAV first. `None` decodes everything.
     max_secs: Option<f64>,
 ) -> anyhow::Result<()> {
+    decode(input, out_wav, headers, cancel, max_secs, 44100, "stereo")
+}
+
+/// Let mpv downmix and resample at decode time instead of writing a stereo intermediate.
+pub fn decode_speech_wav(
+    input: &str,
+    out_wav: &Path,
+    headers: &std::collections::HashMap<String, String>,
+    cancel: &AtomicBool,
+    max_secs: Option<f64>,
+) -> anyhow::Result<()> {
+    decode(input, out_wav, headers, cancel, max_secs, 16000, "mono")
+}
+
+fn decode(
+    input: &str,
+    out_wav: &Path,
+    headers: &std::collections::HashMap<String, String>,
+    cancel: &AtomicBool,
+    max_secs: Option<f64>,
+    rate: i64,
+    channels: &str,
+) -> anyhow::Result<()> {
     let mpv = Mpv::new().map_err(|e| anyhow::anyhow!("{}", e))?;
 
     if let Some(ua) = headers.get("User-Agent").or_else(|| headers.get("user-agent")) {
@@ -44,8 +67,8 @@ pub fn decode_to_wav(
     let path_str = out_wav.to_str().ok_or_else(|| anyhow::anyhow!("invalid output path"))?;
     mpv.set_property("ao-pcm-file", path_str).map_err(|e| anyhow::anyhow!("{}", e))?;
     mpv.set_property("ao-pcm-waveheader", "yes").map_err(|e| anyhow::anyhow!("{}", e))?;
-    mpv.set_property("audio-samplerate", 44100_i64).map_err(|e| anyhow::anyhow!("{}", e))?;
-    mpv.set_property("audio-channels", "stereo").map_err(|e| anyhow::anyhow!("{}", e))?;
+    mpv.set_property("audio-samplerate", rate).map_err(|e| anyhow::anyhow!("{}", e))?;
+    mpv.set_property("audio-channels", channels).map_err(|e| anyhow::anyhow!("{}", e))?;
     if mpv.set_property("audio-format", "floatp").is_err() {
         mpv.set_property("audio-format", "float").map_err(|e| anyhow::anyhow!("{}", e))?;
     }
@@ -111,4 +134,43 @@ pub fn decode_to_wav(
     }
 
     result
+}
+
+#[test]
+fn speech_decode_keeps_cue_position_and_outputs_mono() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("stereo.wav");
+    let output = tmp.path().join("speech.wav");
+    let mut w = hound::WavWriter::create(
+        &input,
+        hound::WavSpec {
+            channels: 2,
+            sample_rate: 44100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..44100 {
+        w.write_sample(if i == 22050 { 20000i16 } else { 0 }).unwrap();
+        w.write_sample(0i16).unwrap();
+    }
+    w.finalize().unwrap();
+    decode_speech_wav(
+        input.to_str().unwrap(),
+        &output,
+        &Default::default(),
+        &AtomicBool::new(false),
+        None,
+    )
+    .unwrap();
+    let mut wav = hound::WavReader::open(output).unwrap();
+    assert_eq!((wav.spec().channels, wav.spec().sample_rate), (1, 16000));
+    let (peak, amplitude) = wav
+        .samples::<f32>()
+        .map(|s| s.unwrap().abs())
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    assert!(amplitude > 0.01 && peak.abs_diff(8000) <= 2);
 }

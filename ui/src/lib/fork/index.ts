@@ -1,7 +1,9 @@
 // What upstream components import from the fork: one import line per hook site keeps merges from
 // upstream conflict-free.
 export { default as AiSettings } from './AiSettings.svelte';
+export { default as AlignSettings } from './AlignSettings.svelte';
 export { default as AiLyricsButton } from './AiLyricsButton.svelte';
+export { default as LyricsAutoSync } from './LyricsAutoSync.svelte';
 export { default as RecsSettings } from './RecsSettings.svelte';
 export { default as DownloadSettings } from './DownloadSettings.svelte';
 export { default as DownloadsLibrary } from './DownloadsLibrary.svelte';

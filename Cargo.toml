@@ -7,6 +7,7 @@ members = [
     "crates/sync-server",
     "crates/karaoke",
     "crates/translation-cache",
+    "crates/lyric-align", # Fork: on-device lyrics alignment
     "src-tauri",
 ]
 
@@ -37,6 +38,9 @@ opt-level = "s"
 lto = "thin"
 strip = "symbols"
 
+[profile.release.package.lyric-align]
+opt-level = 3
+
 [profile.release.package.karaoke]
 opt-level = 3
 
@@ -50,6 +54,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.ort]
+opt-level = 3
+
+[profile.dev.package.lyric-align]
 opt-level = 3
 
 # karaoke DSP is far too slow unoptimized in dev builds

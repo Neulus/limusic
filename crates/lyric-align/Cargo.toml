@@ -1,0 +1,40 @@
+[package]
+name = "lyric-align"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fork: on-device lyrics-to-audio alignment and lyric candidate scoring (Whisper-encoder phone CTC model on ONNX Runtime)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+# ONNX Runtime is the one karaoke loads (`karaoke::runtime`); this crate only creates sessions on it
+# (`karaoke::runtime::RuntimeReady` proves it is loaded) and reuses karaoke's WebGPU plugin hookup.
+karaoke = { path = "../karaoke" }
+# Same pin and features as karaoke: one ONNX Runtime per process, and any feature added here
+# would change karaoke's build too.
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "tracing", "load-dynamic", "api-24"] }
+realfft = "3.5"
+rubato = "0.14"
+hound = "3.5"
+sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+futures-util = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util"] }
+unicode-normalization = "0.1"
+# Lyrics to phones. tinyg2p: en/de/fr/es/it/pt-BR/ko, models built in (1.1 MB). lindera, pinyin:
+# the same versions romanize.rs uses. uroman: any other script to Latin letters. whatlang: which
+# Latin-script language a lyric is in.
+tinyg2p = { version = "=0.2.0", features = ["models"] }
+lindera = { version = "=0.30.0", default-features = false, features = ["ipadic"] }
+pinyin = { version = "0.11", default-features = false, features = ["plain"] }
+uroman = "0.7"
+whatlang = "0.16"
+
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["directml"] }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["coreml"] }

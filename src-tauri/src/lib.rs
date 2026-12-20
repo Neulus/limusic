@@ -1,6 +1,7 @@
 //! Limusic Tauri app. Wires transport + player + db + orchestrator behind the command boundary.
 
 mod ai;
+mod align; // Fork: on-device lyrics alignment (crates/lyric-align)
 mod appicon;
 mod audioproxy;
 mod auto_backup;
@@ -1333,6 +1334,7 @@ pub fn run() {
             ai::init(&handle, &data_dir, app_state.clone());
             recs::init(&app_state); // Fork: region fallback cache + probe.
             downloads::init(&handle, app_state.clone()); // Fork: song downloader + auto-download.
+            align::init(&handle, &data_dir, app_state.clone()); // Fork: lyrics aligner tables + worker state.
             let automatic_backup = Arc::new(auto_backup::AutoBackup::new(&db));
             app.manage(automatic_backup.clone());
             auto_backup::start(handle.clone(), automatic_backup, db.clone());
@@ -1896,6 +1898,14 @@ pub fn run() {
             // Fork: Liquid Glass theme (src-tauri/src/glass.rs).
             glass::glass_supported,
             glass::glass_set,
+            // Fork: lyrics alignment (src-tauri/src/align).
+            align::commands::align_get_config,
+            align::commands::align_set_config,
+            align::commands::align_status,
+            align::commands::align_prepare,
+            align::commands::align_clear_cache,
+            align::commands::align_song_state,
+            align::commands::align_retry,
         ]))
         .on_window_event(|window, event| {
             glass::on_window_event(window, event); // Fork: Liquid Glass corners
@@ -1973,6 +1983,7 @@ pub fn run() {
                 mini::save_position(handle);
                 ai::shutdown(handle); // Fork
                 downloads::shutdown(handle); // Fork
+                align::shutdown(handle); // Fork
             }
         });
 }
