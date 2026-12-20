@@ -36,6 +36,7 @@ mod lyrics;
 mod matugen;
 mod media;
 mod mini;
+mod native;
 #[cfg(target_os = "linux")]
 mod nativevideo;
 #[cfg(windows)]
@@ -753,7 +754,7 @@ fn webview2_failed() -> ! {
 /// which `run` sets once it has read this. Windows keeps it too: the updater starts the per-user
 /// NSIS installer with a plain ShellExecute, and the installer starts the new version the same way.
 static AUTOSTARTED: AtomicBool = AtomicBool::new(false);
-const RESTARTED_ENV: &str = "LIMUSIC_RESTARTED";
+pub(crate) const RESTARTED_ENV: &str = "LIMUSIC_RESTARTED";
 
 /// What a cold launch was given, so `limusic-app 'https://music.youtube.com/watch?v=…'` or a
 /// `limusic://…` deep link opens once the SPA has mounted (#348). Taken once by
@@ -833,6 +834,9 @@ fn autostart_entry_lost(name: &str) -> bool {
 /// §startup.
 pub fn run() {
     let _ = STARTED.set(std::time::Instant::now());
+    // Before anything else, the window and the single-instance guard included: once the user moved
+    // to the new Limusic, this launch is its (D119).
+    native::hand_over();
     // Must happen before any webview exists: the limit is inherited by the web processes WebKit
     // forks, and cannot be raised for them afterwards.
     #[cfg(target_os = "linux")]
@@ -1102,6 +1106,9 @@ pub fn run() {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir());
             std::fs::create_dir_all(&data_dir).ok();
             init_logging(&data_dir);
+            if let Some(why) = native::NOT_HANDED.get() {
+                tracing::warn!("native: the launch stayed here: {why}");
+            }
             // Last.fm's API key and secret, read once here: the environment, then
             // `<config dir>/lastfm.keys`, then whatever this build baked in. A distro package
             // cannot ship a secret, so the same binary has to find one on the machine (see
@@ -1821,6 +1828,9 @@ pub fn run() {
             commands::limusic_live_lyrics,
             commands::limusic_review,
             commands::limusic_my_rejection,
+            commands::lyric_draft_read,
+            commands::lyric_draft_write,
+            commands::lyric_drafts,
             commands::limusic_admin_accounts,
             commands::limusic_admin_update,
             commands::limusic_notes,
@@ -1849,6 +1859,8 @@ pub fn run() {
             commands::can_self_update,
             commands::check_stable_update,
             commands::check_beta_update,
+            native::native_offer,
+            native::try_native,
             commands::open_external,
             commands::quit_app,
             commands::diagnostics,
