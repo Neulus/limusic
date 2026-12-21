@@ -65,6 +65,11 @@ Windows and WebGPU on Linux and Apple Silicon, with CoreML as the Mac fallback.
   switches, so the translation and the view don't reset mid-song for nothing. Once per song; a
   source picked by hand is never overridden. Open the lyrics source menu to see **Auto-sync**
   above the manual timing controls, retry a failed sync, or open timing settings.
+- **Keep lines together** (on by default): after the first alignment, each line's phones get a
+  small boost where most of that line landed (its 20th–80th percentile ± 2 s) and the lyric is
+  aligned twice more, so a word thrown far from the rest of its line is pulled back. On
+  JamendoLyrics and JamendoLyrics++ word starts were off by 109 and 204 ms on average instead of
+  132 and 273 ms. Off and on are cached separately, so switching re-times songs.
 - **Model:** a folder, or a Hugging Face `owner/name[@revision]` downloaded on first use
   (default: [`neulus/affogato`](https://huggingface.co/neulus/affogato)); the folder wins when
   both match. Precision fp32 / fp16 / int8 / q4 (automatic: fp16 on a graphics card, int8 on the

@@ -19,6 +19,8 @@ export interface AlignConfig {
 	model: string;
 	quant: AlignQuant;
 	device: AlignDevice;
+	/** Align again with each line nudged toward where most of it landed. */
+	lineZones: boolean;
 }
 
 export type AlignStage = 'audio' | 'encode' | 'pick' | 'align';

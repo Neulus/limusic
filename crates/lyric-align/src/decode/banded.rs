@@ -1,6 +1,6 @@
 //! Same posterior objective as `super::forced_align`, restricted to a corridor around
 //! the coarse transcript alignment. The original decoder remains the rollback/reference.
-use super::{logaddexp, Choices, Emissions, Graph, PhoneSpans, NEG_INF, POST_FLOOR};
+use super::{logaddexp, Choices, Emissions, Graph, PhoneSpans, Zones, NEG_INF, POST_FLOOR};
 use crate::guide;
 
 const WIDTH: usize = 256;
@@ -12,11 +12,12 @@ pub(crate) fn forced_align(
     blank: usize,
     bias: f32,
     penalty: f32,
+    zones: Option<&Zones>,
 ) -> Option<PhoneSpans> {
     if ids.is_empty() {
         return Some(PhoneSpans { starts: vec![], ends: vec![] });
     }
-    let graph = Graph::new(em, ids, inter_word, blank, bias, penalty)?;
+    let graph = Graph::new(em, ids, inter_word, blank, bias, penalty, zones)?;
     let mut width = WIDTH.min(graph.s_len);
     let centers = if width < graph.s_len {
         guide::centers(em, ids, blank, graph.split, true)
@@ -53,7 +54,7 @@ fn emit(g: &Graph, t: usize, start: usize, out: &mut [f32]) {
         let s = start + i;
         let id = g.ext[s];
         let bias = if id == g.blank { g.blank_bias } else { 0.0 };
-        *e = (row[id] + bias - norm) + g.pen[s];
+        *e = (row[id] + bias - norm) + g.pen[s] + g.bonus(t, s);
     }
 }
 

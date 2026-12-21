@@ -145,6 +145,7 @@
 			<div data-settings-card class={CARD}>
 				{@render row({ title: ft('align.mode'), control: modeSelect })}
 				{@render row({ title: ft('align.pick'), desc: ft('align.pick_hint'), control: pickSwitch, tall: true })}
+				{@render row({ title: ft('align.line_zones'), desc: ft('align.line_zones_hint'), control: zonesSwitch, tall: true })}
 			</div>
 		</section>
 
@@ -218,6 +219,10 @@
 
 {#snippet pickSwitch()}
 	<Switch checked={cfg?.pickSource ?? false} onCheckedChange={(v) => save({ pickSource: v })} />
+{/snippet}
+
+{#snippet zonesSwitch()}
+	<Switch checked={cfg?.lineZones ?? true} onCheckedChange={(v) => save({ lineZones: v })} />
 {/snippet}
 
 {#snippet modelField()}

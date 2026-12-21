@@ -98,6 +98,8 @@
 		"mode_all": "모든 가사",
 		"pick": "가사 자동 선택",
 		"pick_hint": "곡에 가장 잘 맞는 가사를 선택합니다.",
+		"line_zones": "줄 단위로 묶기",
+		"line_zones_hint": "각 줄을 대부분이 들린 구간에 맞춰 다시 정렬합니다. 엉뚱한 곳에 놓이는 단어가 줄어듭니다.",
 		"model": "모델 경로",
 		"model_hint": "로컬 폴더 또는 Hugging Face 저장소를 입력하세요.",
 		"model_placeholder": "폴더 경로 또는 owner/model[@revision]",
