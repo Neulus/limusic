@@ -17,3 +17,13 @@
 # the startup log. Do NOT read /proc/<pid>/environ: it is the environment the process was *execed*
 # with and is never updated, so nothing `std::env::set_var` does in `run()` ever shows up there,
 # and WebKit's process launcher filters the web process's environment on top of that.
+
+# Fork: a lighter dev and test build. Full debug info for every dependency made `target/` grow past
+# 20 GB (two workspaces, the Tauri app and `native/`, share it). Dependencies now carry none; the
+# workspace's own crates keep line tables, so a backtrace still names file and line. Applies to
+# `native/` too: cargo reads this file from every directory above the one it runs in.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
