@@ -58,6 +58,10 @@ pub(super) enum Tab {
     General,
     Themes,
     Playback,
+    // Fork: the fork's tabs (`forkTabs` in ui/src/lib/fork/nav.ts), after Playback as there.
+    Downloads,
+    Ai,
+    Align,
     Discord,
     Scrobbling,
     Hotkeys,
@@ -68,10 +72,13 @@ pub(super) enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 10] = [
+    const ALL: [Tab; 13] = [
         Tab::General,
         Tab::Themes,
         Tab::Playback,
+        Tab::Downloads,
+        Tab::Ai,
+        Tab::Align,
         Tab::Discord,
         Tab::Scrobbling,
         Tab::Hotkeys,
@@ -87,6 +94,9 @@ impl Tab {
             Tab::General => "general",
             Tab::Themes => "themes",
             Tab::Playback => "playback",
+            Tab::Downloads => "downloads",
+            Tab::Ai => "ai",
+            Tab::Align => "align",
             Tab::Discord => "discord",
             Tab::Scrobbling => "scrobbling",
             Tab::Hotkeys => "hotkeys",
@@ -102,6 +112,9 @@ impl Tab {
             Tab::General => "Settings02Icon",
             Tab::Themes => "PaintBoardIcon",
             Tab::Playback => "PlayCircleIcon",
+            Tab::Downloads => "Download04Icon",
+            Tab::Ai => "TranslateIcon",
+            Tab::Align => "AiAudioIcon",
             Tab::Discord => "DiscordIcon",
             Tab::Scrobbling => "LastFmIcon",
             Tab::Hotkeys => "KeyboardIcon",
@@ -121,11 +134,22 @@ impl Tab {
         }
     }
 
+    /// Fork: a fork tab's strings are the fork's (`<id>.tab`, `<id>.tab_hint`).
+    fn fork(self) -> bool {
+        matches!(self, Tab::Downloads | Tab::Ai | Tab::Align)
+    }
+
     fn label(self) -> String {
+        if self.fork() {
+            return crate::i18n::ft(&format!("{}.tab", self.id()));
+        }
         t(&format!("settings.tabs.{}", self.id()))
     }
 
     fn hint(self) -> String {
+        if self.fork() {
+            return crate::i18n::ft(&format!("{}.tab_hint", self.id()));
+        }
         t(&format!("settings.tabs.{}_hint", self.id()))
     }
 }
@@ -208,6 +232,10 @@ pub(super) struct Settings {
     contrib: Option<Entity<contributing::Contributing>>,
     /// Devices: the link's page, kept while the dialog is open.
     devices: Option<Entity<super::devices::DevicesPage>>,
+    /// Fork: the fork tabs' pages (`ui/fork/`), kept while the dialog is open.
+    fork_downloads: Option<Entity<super::fork::downloads::SettingsPage>>,
+    fork_ai: Option<Entity<super::fork::ai::SettingsPage>>,
+    fork_align: Option<Entity<super::fork::align::SettingsPage>>,
     _subs: Vec<Subscription>,
 }
 
@@ -292,6 +320,9 @@ impl Settings {
             scrob,
             contrib: None,
             devices: None,
+            fork_downloads: None,
+            fork_ai: None,
+            fork_align: None,
             _subs: subs,
         };
         this.subscribe_inputs(cx);
@@ -606,6 +637,27 @@ impl Settings {
             }
             Tab::Data => self.data(window, cx),
             Tab::About => self.about(window, cx),
+            Tab::Downloads => {
+                let p = self.fork_downloads.get_or_insert_with(|| {
+                    let st = self.state.clone();
+                    cx.new(|cx| super::fork::downloads::SettingsPage::new(st, window, cx))
+                });
+                vec![Section::bare(gpui::AnyView::from(p.clone()))]
+            }
+            Tab::Ai => {
+                let p = self.fork_ai.get_or_insert_with(|| {
+                    let st = self.state.clone();
+                    cx.new(|cx| super::fork::ai::SettingsPage::new(st, window, cx))
+                });
+                vec![Section::bare(gpui::AnyView::from(p.clone()))]
+            }
+            Tab::Align => {
+                let p = self.fork_align.get_or_insert_with(|| {
+                    let st = self.state.clone();
+                    cx.new(|cx| super::fork::align::SettingsPage::new(st, window, cx))
+                });
+                vec![Section::bare(gpui::AnyView::from(p.clone()))]
+            }
         }
     }
 

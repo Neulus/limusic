@@ -354,6 +354,8 @@ impl Settings {
         self.state.db.set_setting("locale", id);
         self.state.it.set_locale(id);
         i18n::init(Some(id));
+        // Fork: the open lyric's AI translation follows the new language.
+        limusic_core::ai::on_locale_changed(&self.state.app);
         crate::tray::relabel();
         #[cfg(windows)]
         crate::taskbar::refresh();
