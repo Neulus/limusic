@@ -6,6 +6,8 @@ members = [
     "crates/listen-protocol",
     "crates/sync-server",
     "crates/karaoke",
+    "crates/core",
+    "crates/login",
     "crates/translation-cache",
     "crates/lyric-align", # Fork: on-device lyrics alignment
     "src-tauri",
