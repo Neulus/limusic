@@ -7,7 +7,7 @@
 # package copy never updates itself (update.rs: no AppImage, nothing to swap); its banner opens the
 # release page.
 #
-#   native/packaging/linux/packages.sh <folder holding limusic-native and limusic-login> <out folder>
+#   native/packaging/linux/packages.sh <folder holding limusic-native, limusic-login and limusic-ai> <out folder>
 #
 # Writes <out>/limusic-native-x86_64.deb and .rpm. Needs dpkg-dev and rpm, and the libraries the
 # binaries load installed as packages: dpkg-shlibdeps asks dpkg which package holds each one.
@@ -31,6 +31,8 @@ trap 'rm -rf "$work"' EXIT
 root="$work/root"
 install -Dm755 "$BIN/limusic-native" "$root/usr/lib/limusic-native/limusic-native"
 install -Dm755 "$BIN/limusic-login" "$root/usr/lib/limusic-native/limusic-login"
+# Fork: the AI-translation sidecar (Bun-compiled; neither format strips it, which would cut its bundle).
+install -Dm755 "$BIN/limusic-ai" "$root/usr/lib/limusic-native/limusic-ai"
 mkdir -p "$root/usr/bin"
 ln -s ../lib/limusic-native/limusic-native "$root/usr/bin/limusic-native"
 install -Dm644 "$HERE/limusic-native.desktop" "$root/usr/share/applications/limusic-native.desktop"
@@ -46,13 +48,14 @@ mkdir -p "$work/debian" "$root/DEBIAN"
 printf 'Source: limusic-native\n\nPackage: limusic-native\nArchitecture: amd64\n' > "$work/debian/control"
 depends="$(cd "$work" && dpkg-shlibdeps -O \
   -eroot/usr/lib/limusic-native/limusic-native -eroot/usr/lib/limusic-native/limusic-login \
+  -eroot/usr/lib/limusic-native/limusic-ai \
   | sed -n 's/^shlibs:Depends=//p')"
 [ -n "$depends" ] || { echo "dpkg-shlibdeps found no dependencies" >&2; exit 1; }
 cat > "$root/DEBIAN/control" <<EOF
 Package: limusic-native
 Version: $PV
 Architecture: amd64
-Maintainer: Limusic <https://github.com/SimoHypers/limusic/issues>
+Maintainer: Limusic <https://github.com/Neulus/limusic/issues>
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
 Depends: $depends
 Recommends: libvulkan1

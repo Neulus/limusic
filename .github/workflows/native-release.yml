@@ -57,7 +57,7 @@ on:
   # GitHub dispatches only a workflow it has seen, and one living on a branch other than the
   # default is seen only through an event like this push. Every job skips on it.
   push:
-    branches: [feat/gpui-native]
+    branches: [feat/gpui-native, gpui] # Fork: `gpui` is Neulus/limusic's native branch
     paths: [.github/workflows/native-release.yml]
 
 concurrency:

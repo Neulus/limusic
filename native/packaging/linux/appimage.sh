@@ -4,7 +4,7 @@
 # WebKitGTK 4.1 and glibc (2.39 or newer, the build host's). A bundled library would come first on
 # the search path under everything the system loads beside it, the regular app's KI-8 and KI-9.
 #
-#   native/packaging/linux/appimage.sh <folder holding limusic-native and limusic-login> <out.AppImage>
+#   native/packaging/linux/appimage.sh <folder holding limusic-native, limusic-login and limusic-ai> <out.AppImage>
 #
 # Needs mksquashfs (squashfs-tools). The runtime, the small program at the head of every AppImage
 # that mounts the rest, is AppImage's type2-runtime, pinned by checksum. RUNTIME=<file> uses one
@@ -25,7 +25,9 @@ echo "$RUNTIME_SHA256  $runtime" | sha256sum -c --quiet -
 
 app="$work/AppDir"
 mkdir -p "$app/usr/bin"
-install -m 755 "$BIN/limusic-native" "$BIN/limusic-login" "$app/usr/bin/"
+# Fork: limusic-ai, the Bun-compiled AI-translation sidecar, beside the app where it looks for it.
+# Copied as is: patchelf or strip would cut the JS bundle Bun appends to the executable.
+install -m 755 "$BIN/limusic-native" "$BIN/limusic-login" "$BIN/limusic-ai" "$app/usr/bin/"
 # The runtime starts AppRun, which starts the app and, when the system cannot load it, says what
 # is missing (D121). The newest glibc symbol version the binary asks for is what the system needs.
 glibc="$(grep -aoE 'GLIBC_2\.[0-9]+(\.[0-9]+)?' "$BIN/limusic-native" | cut -d_ -f2 | sort -Vu | tail -n 1)"

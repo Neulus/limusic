@@ -1,11 +1,11 @@
 name: Fork checks
 
 # Neulus/limusic only: the parts upstream's checks.yml doesn't know about. Rust (crates/
-# translation-cache, src-tauri/src/{ai,recs}) and the UI are already covered there by
+# translation-cache, crates/core/src/{ai,align,downloads,recs}) and the UI are already covered there by
 # `cargo test --all` and `pnpm check`/`pnpm test`; this adds the Bun sidecar.
 on:
   push:
-    branches: [master, dev]
+    branches: [master, dev, gpui]
     paths: ["sidecar/**", ".github/workflows/fork-checks.yml"]
   pull_request:
     paths: ["sidecar/**", ".github/workflows/fork-checks.yml"]

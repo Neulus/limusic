@@ -88,6 +88,8 @@ Section
   SetOutPath "$INSTDIR"
   File "${SRC}\limusic-native.exe"
   File "${SRC}\limusic-login.exe"
+  ; Fork: the AI-translation sidecar.
+  File "${SRC}\limusic-ai.exe"
   File "${SRC}\libmpv-2.dll"
   ; Both exes need the Visual C++ runtime, which a clean Windows lacks: app-local, as Microsoft allows.
   File "${SRC}\vcruntime140.dll"
@@ -101,7 +103,7 @@ Section
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${NAME}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "Limusic"
-  WriteRegStr HKCU "${UNINST_KEY}" "URLInfoAbout" "https://github.com/SimoHypers/limusic"
+  WriteRegStr HKCU "${UNINST_KEY}" "URLInfoAbout" "https://github.com/Neulus/limusic"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\${EXE}"
   WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
@@ -120,6 +122,7 @@ Section "Uninstall"
   Call un.WaitForApp
   Delete "$INSTDIR\limusic-native.exe"
   Delete "$INSTDIR\limusic-login.exe"
+  Delete "$INSTDIR\limusic-ai.exe"
   Delete "$INSTDIR\libmpv-2.dll"
   Delete "$INSTDIR\vcruntime140.dll"
   Delete "$INSTDIR\vcruntime140_1.dll"

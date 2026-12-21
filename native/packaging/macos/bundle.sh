@@ -4,7 +4,7 @@
 # the updater swaps in whole. The regular app is bundled the same way in
 # .github/workflows/macos-release.yml: its comments give the why of every step and every guard here.
 #
-#   native/packaging/macos/bundle.sh <folder holding limusic-native and limusic-login> <out folder>
+#   native/packaging/macos/bundle.sh <folder holding limusic-native, limusic-login and limusic-ai> <out folder>
 #
 # Run lavfilter.sh first. Needs Homebrew's mpv and dylibbundler, and Xcode's command line tools.
 # Writes <out>/Limusic-Native.dmg and <out>/Limusic-Native.app.tar.gz.
@@ -26,7 +26,9 @@ VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/native/Cargo.toml" | head
 work="$(mktemp -d)"
 APP="$work/Limusic Native.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN/limusic-native" "$BIN/limusic-login" "$APP/Contents/MacOS/"
+# Fork: limusic-ai, the Bun-compiled AI-translation sidecar. It links only system libraries, so it
+# stays out of dylibbundler below.
+cp "$BIN/limusic-native" "$BIN/limusic-login" "$BIN/limusic-ai" "$APP/Contents/MacOS/"
 cp "$ROOT/src-tauri/icons/icon.icns" "$APP/Contents/Resources/icon.icns"
 sed "s/@VERSION@/$VERSION/g" "$HERE/Info.plist" > "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
@@ -94,6 +96,7 @@ done
 # unsigned code ("Killed: 9"). The helper and the libraries first, then the bundle that seals them.
 find "$APP/Contents/Frameworks" -type f -print0 | xargs -0 codesign --force --sign -
 codesign --force --sign - "$APP/Contents/MacOS/limusic-login"
+codesign --force --sign - "$APP/Contents/MacOS/limusic-ai"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 
