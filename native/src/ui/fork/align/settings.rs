@@ -228,10 +228,11 @@ impl Render for SettingsPage {
             let v = *v;
             save(|c| c.pick_source = v, toast_refusal, cx)
         });
-        let zones = Switch::new("align-line-zones").checked(cfg.line_zones).on_change(|v, _, cx| {
-            let v = *v;
-            save(|c| c.line_zones = v, toast_refusal, cx)
-        });
+        let zones =
+            Switch::new("align-line-zones").checked(cfg.line_zones).on_change(|v, _, cx| {
+                let v = *v;
+                save(|c| c.line_zones = v, toast_refusal, cx)
+            });
         let timing = form::group(
             ft("align.sections.timing"),
             vec![
