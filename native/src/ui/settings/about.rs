@@ -325,8 +325,10 @@ fn bug_form(version: &str, system: &str) -> String {
             })
             .collect::<String>()
     };
+    // Fork: this fork's issues (`LIMUSIC_REPO`, build.rs).
     format!(
-        "https://github.com/SimoHypers/limusic/issues/new?template=bug_report.yml&version={}&system={}",
+        "https://github.com/{}/issues/new?template=bug_report.yml&version={}&system={}",
+        env!("LIMUSIC_REPO"),
         q(version),
         q(system)
     )

@@ -17,9 +17,12 @@ use std::time::Duration;
 use base64::Engine as _;
 
 /// The channel's manifest: the `native` prerelease, moved to each native release as it is published.
-const MANIFEST: &str = "https://github.com/SimoHypers/limusic/releases/download/native/latest.json";
-/// The Tauri app's updater key (`src-tauri/tauri.conf.json`): every Limusic build is signed with it.
-const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk0MENDMzA1NUFGMDI0NTQKUldSVUpQQmFCY01NbENPbW9XOTRvVU9YQ2lCQytOU2RyeDhHNFhkWHlNc1dITkFmbkd1ZTBlM1gK";
+/// Fork: `LIMUSIC_REPO` is this fork unless CI builds another repository (build.rs).
+const MANIFEST: &str =
+    concat!("https://github.com/", env!("LIMUSIC_REPO"), "/releases/download/native/latest.json");
+/// The Tauri app's updater key: every Limusic build is signed with it. Fork: the fork's key, from
+/// `src-tauri/tauri.fork.conf.json` (build.rs).
+const PUBKEY: &str = env!("LIMUSIC_FORK_PUBKEY");
 /// Beside the AppImage or the `.app`, what the update is written or unpacked into before the swap.
 #[cfg_attr(windows, allow(dead_code))]
 const NEW: &str = ".limusic-new";
@@ -30,9 +33,10 @@ const OLD: &str = ".limusic-old";
 const RELAUNCH: &str = "LIMUSIC_RELAUNCH";
 /// The classic (Tauri) app's own channel: its latest release, under the bare `<os>-<arch>` keys.
 const CLASSIC_MANIFEST: &str =
-    "https://github.com/SimoHypers/limusic/releases/latest/download/latest.json";
+    concat!("https://github.com/", env!("LIMUSIC_REPO"), "/releases/latest/download/latest.json");
 /// The classic app's downloads, for a copy that cannot put it in its own place.
-pub const CLASSIC_PAGE: &str = "https://github.com/SimoHypers/limusic/releases/latest";
+pub const CLASSIC_PAGE: &str =
+    concat!("https://github.com/", env!("LIMUSIC_REPO"), "/releases/latest");
 /// The shared row the classic app reads at its start to hand its launches to this app (D119):
 /// written by its Try the new Limusic, deleted by Back to the classic app.
 pub const FRONT_KEY: &str = "native_front";
@@ -66,7 +70,7 @@ impl Update {
 }
 
 pub fn release_page(version: &str) -> String {
-    format!("https://github.com/SimoHypers/limusic/releases/tag/native-v{version}")
+    format!("https://github.com/{}/releases/tag/native-v{version}", env!("LIMUSIC_REPO"))
 }
 
 /// The manifest's key for this system's installer, as the Tauri updater names them. The bare
@@ -136,7 +140,11 @@ pub async fn release_notes(need: Option<String>) -> Result<Vec<Notes>, String> {
     // shortcut: one page, GitHub's largest (100), shared with the Tauri app's releases and RCs; the
     // oldest previews drop off it in time. Page through if older notes are ever missed.
     let body = limusic_core::http::client()
-        .get("https://api.github.com/repos/SimoHypers/limusic/releases?per_page=100")
+        .get(concat!(
+            "https://api.github.com/repos/",
+            env!("LIMUSIC_REPO"),
+            "/releases?per_page=100"
+        ))
         .header("User-Agent", user_agent())
         .header("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(20))
@@ -173,7 +181,7 @@ fn native_notes(list: &serde_json::Value) -> Vec<Notes> {
 }
 
 fn user_agent() -> String {
-    format!("Limusic/{} (https://github.com/SimoHypers/limusic)", env!("CARGO_PKG_VERSION"))
+    format!("Limusic/{} (https://github.com/{})", env!("CARGO_PKG_VERSION"), env!("LIMUSIC_REPO"))
 }
 
 /// Asks the channel. `LIMUSIC_UPDATE_MANIFEST` points it elsewhere for a test; the signature is

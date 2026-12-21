@@ -24,7 +24,9 @@ pub const FRONT_KEY: &str = "native_front";
 pub const EXE_KEY: &str = "native_exe";
 const SWITCH: &str = "LIMUSIC_SWITCH";
 /// The native app's update channel: a prerelease holding nothing but this file.
-const MANIFEST: &str = "https://github.com/SimoHypers/limusic/releases/download/native/latest.json";
+/// Fork: this fork's channel (`LIMUSIC_REPO`, build.rs), signed with the fork's key like this app.
+const MANIFEST: &str =
+    concat!("https://github.com/", env!("LIMUSIC_REPO"), "/releases/download/native/latest.json");
 
 /// Why a launch was not handed over, for the log once it exists (`hand_over` runs before it).
 pub static NOT_HANDED: OnceLock<String> = OnceLock::new();

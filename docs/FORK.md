@@ -7,15 +7,18 @@ marked `Fork`.
 
 | Where | What |
 |---|---|
-| `src-tauri/src/recs/`, `crates/innertube/src/web_fallback.rs` | Region fallback: radio/autoplay, song search, home |
-| `src-tauri/src/ai/`, `sidecar/` | AI lyric translation through [pi-ai](https://github.com/earendil-works/pi/tree/main/packages/ai) |
-| `src-tauri/src/downloads/` | Song downloading, configurable paths/formats/metadata tagging, offline playback, and auto-download |
+| `crates/core/src/recs/`, `crates/innertube/src/web_fallback.rs` | Region fallback: radio/autoplay, song search, home |
+| `crates/core/src/ai/`, `sidecar/` | AI lyric translation through [pi-ai](https://github.com/earendil-works/pi/tree/main/packages/ai) |
+| `crates/core/src/downloads/` | Song downloading, configurable paths/formats/metadata tagging, offline playback, and auto-download |
 | `crates/translation-cache/` | Optional shared translation cache server |
-| `crates/lyric-align/`, `src-tauri/src/align/` | On-device lyrics timing: word-times lyrics by listening, and can pick the provider whose lyrics fit the song |
+| `crates/lyric-align/`, `crates/core/src/align/` | On-device lyrics timing: word-times lyrics by listening, and can pick the provider whose lyrics fit the song |
+| `crates/core/src/fork.rs` | Starts and stops the fork's engine modules for both apps |
+| `src-tauri/src/fork/` | The Tauri app's commands over those modules |
 | `ui/src/lib/fork/` | Fork settings, lyric translate control, fork strings (en, ko) |
-| `src-tauri/src/glass.rs`, `ui/src/lib/fork/glass.svelte.ts`, `.theme-glass` in `ui/src/routes/layout.css` | Liquid Glass theme (macOS 26+) |
-| `src-tauri/tauri.fork.conf.json` | Bundles the AI sidecar; points the updater at this fork |
-| `.github/workflows/fork-*.yml` | Fork CI |
+| `native/src/ui/fork/` | The native (GPUI) app's fork screens; strings through `i18n::ft` from the same catalogs |
+| `src-tauri/src/glass.rs`, `ui/src/lib/fork/glass.svelte.ts`, `.theme-glass` in `ui/src/routes/layout.css`, `native/src/ui/fork/glass.rs` | Liquid Glass theme (macOS 26+) |
+| `src-tauri/tauri.fork.conf.json` | Bundles the AI sidecar; points the updater at this fork (the native app reads the same key) |
+| `.github/workflows/fork-*.yml`, the `Fork` steps in `native.yml` | Fork CI |
 
 ## What breaks in Korea, and what the fork does about it
 
@@ -37,7 +40,7 @@ third-party, Off) and the source order.
 
 ## AI lyric translation
 
-The Rust side (`src-tauri/src/ai/`) talks to `limusic-ai`, a small Bun-compiled program
+The Rust side (`crates/core/src/ai/`) talks to `limusic-ai`, a small Bun-compiled program
 (`sidecar/`) wrapping pi-ai, over JSON lines on stdin/stdout. pi-ai brings every provider and their
 logins, including **Sign in with ChatGPT** (Plus/Pro subscription), Claude Pro/Max, GitHub
 Copilot, Gemini and plain API keys. Credentials stay in `<app data>/ai/auth.json`.
@@ -137,3 +140,54 @@ git merge upstream/master        # or upstream/dev
 ```
 
 Conflicts, if any, come from the hook lines marked `Fork` in upstream files; keep both sides.
+
+## The native app: the `gpui` branch
+
+Upstream is rewriting the front-end in GPUI (`native/`, on upstream's `feat/gpui-native`), over an
+engine split out of `src-tauri` into `crates/core`. The fork follows it on its own branch, `gpui`:
+
+- `gpui` = this fork's `master` + upstream `feat/gpui-native`. The fork's engine modules live in
+  `crates/core`, so the Tauri app and the native app run the same fork features; the Tauri app still
+  builds and releases from `master` as before.
+- Tracking upstream: merge both upstream branches in, one at a time.
+
+  ```bash
+  git switch gpui
+  git fetch upstream
+  git merge upstream/feat/gpui-native
+  git merge master                 # the fork's Tauri-side work and upstream/master
+  ```
+
+  An upstream file that moved from `src-tauri/src/` to `crates/core/src/` brings its fork hook lines
+  with it (git follows the rename); a hook calling a Tauri API needs its core equivalent (`host::App`
+  for events, `crate::rt` for tasks).
+- `native/Cargo.toml`'s version is the fork's own line, `2.0.0-fork.N`, independent of upstream's
+  previews. The updater only moves to a higher version.
+
+### Native releases
+
+`native.yml` builds every push to `gpui` (Linux AppImage, .deb and .rpm, Windows setup, macOS .dmg
+and .app.tar.gz, each with `limusic-ai` beside the app). `native-release.yml` makes a release from
+that build, signed with the fork's updater key (the secrets above), as a **draft** prerelease
+`native-v<version>` that never becomes the repository's Latest, so the Tauri app's channel never
+sees it.
+
+```bash
+V=2.0.0-fork.1                    # = native/Cargo.toml's version, committed and pushed to gpui
+gh workflow run native-release.yml --repo Neulus/limusic --ref gpui -f version=$V
+# check the draft, write its notes, then publish it and move the channel to it:
+gh release edit native-v$V --repo Neulus/limusic --draft=false --prerelease --latest=false
+gh release download native-v$V --repo Neulus/limusic -p latest.json -D /tmp/native-$V
+gh release upload native /tmp/native-$V/latest.json --repo Neulus/limusic --clobber
+```
+
+The first time, create the channel's pointer release before the upload:
+
+```bash
+gh release create native --repo Neulus/limusic --prerelease --latest=false --target gpui \
+  --title "Native preview channel" --notes "The native preview builds' update channel. Not a release."
+```
+
+Installed native copies read `native/latest.json` from this repository (`native/src/update.rs`,
+`LIMUSIC_REPO` in `native/build.rs`); the Tauri app's **Try the new Limusic** installs from the
+same channel (`src-tauri/src/native.rs`).
