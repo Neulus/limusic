@@ -120,6 +120,10 @@ pub fn track_menu(
                 }),
         );
     }
+    // Fork: download, reveal, cancel or retry, by where the song's download is.
+    if !local {
+        menu = super::fork::downloads::menu_items(menu, song, cx);
+    }
     menu = artist_rows(menu.separator(), song, window, cx);
     if let Some(id) = song.album_id.clone().filter(|_| !local) {
         menu = menu.item(item(
@@ -254,8 +258,7 @@ fn face(id: &str, cx: &mut App) -> Option<String> {
     }
     let (st, key) = (nav::state(cx), id.to_owned());
     let job = limusic_core::rt::spawn(async move {
-        let client = limusic_core::pages::metadata_client(&st)?;
-        let page = st.it.artist(client, &key).await.map_err(|e| e.to_string())?;
+        let page = limusic_core::recs::artist(&st, &key).await?; // Fork
         Ok::<_, String>(page.avatar.or(page.thumbnail))
     });
     let id = id.to_owned();
@@ -507,6 +510,7 @@ pub(super) fn row_face_with(
     let base = base.map(|b| if opts.card { b.blend(theme.muted.opacity(0.4)) } else { b });
     let (muted, primary, wash, fg) =
         (theme.muted_foreground, theme.primary, theme.accent, theme.foreground);
+    let wash = super::fork::glass::row_wash(wash, cx); // Fork: Liquid Glass's grey rows
     let t = look.t;
     // Under a column header (album and playlist pages): links, marks and a ⋯ that always shows.
     let table = opts.columns.is_some();
@@ -610,6 +614,8 @@ pub(super) fn row_face_with(
                         .when(opts.active, |d| d.text_color(primary))
                         .child(song.title.clone()),
                 )
+                // Fork: downloaded, or downloading (`DownloadBadge`).
+                .when(!local, |d| d.children(super::fork::downloads::badge(&song.video_id, cx)))
                 .when(!saved.is_empty(), |d| d.child(saved_mark(id, saved, live, primary)))
                 .when(liked, |d| {
                     d.child(icon("ThumbsUpIconFill").size(px(14.)).flex_none().text_color(primary))
@@ -645,7 +651,7 @@ pub(super) fn row_face_with(
         .flex()
         .items_center()
         .gap_3()
-        .rounded(theme::radius_lg())
+        .rounded(super::fork::glass::row_radius(theme::radius_lg(), cx)) // Fork
         .when(live, |d| d.cursor_pointer())
         // A ticked row is tinted (`bg-primary/15`), the hover wash over it.
         .map(|d| match (base, opts.select == Some(true)) {

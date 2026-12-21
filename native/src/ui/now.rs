@@ -215,6 +215,7 @@ pub(super) fn view(
         .flex()
         .overflow_hidden()
         .bg(cx.theme().background)
+        .map(|d| super::fork::glass::np_view(d, cx)) // Fork: the page's corners on Liquid Glass
         .when(empty_click, |d| {
             d.capture_any_mouse_down({
                 let pressed = pressed.clone();

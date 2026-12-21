@@ -124,6 +124,10 @@ pub struct Footer {
     karaoke: Entity<karaoke::Switcher>,
     /// Whether the footer was last laid out narrower than `FOLD_PX`.
     narrow: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Fork: the AI translation button (`AiLyricsButton.svelte`).
+    ai: Entity<crate::ui::fork::ai::LyricsButton>,
+    /// Fork: since when the Auto-sync row's loader turns.
+    sync_since: Instant,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -137,6 +141,16 @@ impl Footer {
         cx: &mut Context<Self>,
     ) -> Self {
         let karaoke = cx.new(|cx| karaoke::Switcher::new(playback.clone(), queue, cx));
+        // Fork: AI translation and the aligner's state, followed while they matter here.
+        let ai = cx.new(|cx| {
+            crate::ui::fork::ai::LyricsButton::new(
+                state.clone(),
+                playback.clone(),
+                lyrics.clone(),
+                cx,
+            )
+        });
+        let (ai_hub, align_hub) = (crate::ui::fork::ai::hub(cx), crate::ui::fork::align::hub(cx));
         let title = cx.new(|cx| InputState::new(window, cx).placeholder(t("lyrics.search_title")));
         let artists =
             cx.new(|cx| InputState::new(window, cx).placeholder(t("lyrics.search_artist")));
@@ -165,8 +179,21 @@ impl Footer {
                     cx.notify();
                 }
             }),
-            cx.observe(&lyrics, |_, _, cx| cx.notify()),
+            cx.observe(&lyrics, |this, l, cx| {
+                // Fork: a source change can change how many lines the aligner timed.
+                if this.open {
+                    let id = l.read(cx).id.clone();
+                    crate::ui::fork::align::want_song(&id, cx);
+                }
+                cx.notify()
+            }),
             cx.observe_global::<Prefs>(|_, cx| cx.notify()),
+            cx.observe(&ai_hub, |_, _, cx| cx.notify()),
+            cx.observe(&align_hub, |this, _, cx| {
+                if this.open {
+                    cx.notify()
+                }
+            }),
         ];
         let shown_for =
             playback.read(cx).now.as_ref().map(|n| n.video_id.clone()).unwrap_or_default();
@@ -189,6 +216,8 @@ impl Footer {
             nudge_gen: Arc::default(),
             karaoke,
             narrow: Default::default(),
+            ai,
+            sync_since: Instant::now(),
             _subs: subs,
         }
     }
@@ -226,6 +255,9 @@ impl Footer {
             if self.shown(cx).is_none() && self.query.is_none() {
                 self.open_search(window, cx);
             }
+            // Fork: the song's sync state, for the Auto-sync row.
+            let id = self.lyrics.read(cx).id.clone();
+            crate::ui::fork::align::want_song(&id, cx);
         }
         cx.notify();
     }
@@ -609,7 +641,10 @@ impl Footer {
             wash.opacity(rest + (0.6 - rest) * h)
         };
 
-        let mut list = div().id("lyrics-sources").flex_1().min_h_0().overflow_y_scroll().p_1p5();
+        // Fork: `min-h-16`, so the rows under it (Auto-sync) never squeeze the list away; the
+        // popover scrolls instead.
+        let mut list =
+            div().id("lyrics-sources").flex_1().min_h(px(64.)).overflow_y_scroll().p_1p5();
         if let Some((title, artists)) = &self.query {
             let q =
                 if artists.is_empty() { title.clone() } else { format!("{title} · {artists}") };
@@ -894,6 +929,24 @@ impl Footer {
             }));
         }
 
+        // Fork: the aligner's Auto-sync row, on lyrics with words (`LyricsAutoSync.svelte`).
+        let sync = lyrics
+            .as_ref()
+            .filter(|l| !l.instrumental && l.lines.iter().any(|l| !l.text.trim().is_empty()))
+            .map(|_| {
+                let id = self.lyrics.read(cx).id.clone();
+                let this = cx.entity().downgrade();
+                crate::ui::fork::align::sync_row(
+                    &id,
+                    self.sync_since,
+                    move |window, cx| {
+                        let _ = this.update(cx, |f, cx| f.set_open(false, window, cx));
+                    },
+                    window,
+                    cx,
+                )
+            });
+
         let timing = lyrics.as_ref().filter(|l| l.synced).map(|l| {
             let offset = l.offset_ms;
             let idle = self.busy.is_none();
@@ -1024,10 +1077,12 @@ impl Footer {
             .max_h(px(max_h))
             .flex()
             .flex_col()
-            .overflow_hidden()
+            .id("lyrics-picker-body") // Fork: scrolls when the window is short
+            .overflow_y_scroll()
             .text_color(fg)
             .child(header)
             .child(list)
+            .children(sync) // Fork
             .children(timing)
             .children(site)
             .children(self.editor_row(cx))
@@ -1242,6 +1297,8 @@ impl Footer {
 
 impl Render for Footer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Fork: the AI button, on lyrics with words while AI translation is on.
+        let ai = crate::ui::fork::ai::shows(self.shown(cx).as_deref(), cx).then(|| self.ai.clone());
         let theme = cx.theme();
         let (muted, primary, border) = (theme.muted_foreground, theme.primary, theme.border);
         let prefs = *cx.global::<Prefs>();
@@ -1428,6 +1485,7 @@ impl Render for Footer {
                     }
                 }
             })
+            .children(ai) // Fork
             .children(translate)
             .children(romanize)
             .child(self.karaoke.clone())

@@ -353,17 +353,18 @@ impl SearchPage {
         let st = self.state.clone();
         let want = query.clone();
         let job = async move {
-            let client =
-                st.clients.get(innertube::METADATA_CLIENT).ok_or("metadata client missing")?;
+            // Fork: through recs, for its region fallback (as the Tauri commands).
             let (all, songs, videos) = tokio::join!(
-                st.it.search_all(client, &query, true),
-                st.it.search_songs(client, &query, false),
-                st.it.search_videos(client, &query),
+                limusic_core::recs::search_all(&st, &query, true),
+                limusic_core::recs::search(&st, &query, false),
+                limusic_core::recs::search_videos(&st, &query),
             );
-            let res = all.map_err(|e| e.to_string())?;
-            let items =
-                |r: Result<innertube::SearchResult, _>| r.map(|r| r.items).unwrap_or_default();
-            Ok::<_, String>(Found { res, songs: items(songs), videos: items(videos) })
+            let res = all?;
+            Ok::<_, String>(Found {
+                res,
+                songs: songs.unwrap_or_default(),
+                videos: videos.unwrap_or_default(),
+            })
         };
         fetch(cx, job, move |this, got, cx| {
             if this.latest != want {

@@ -923,6 +923,7 @@ impl Render for PlayerBar {
         let st = self.state.clone();
         let play = call(|st| Box::pin(async move { st.resume_or_toggle().await }));
         // Play and pause cross over each other rather than swap.
+        let play_ink = super::fork::glass::play_ink(on_primary, cx); // Fork: ink on glass
         let glyph = |name: &'static str, o: f32| {
             div()
                 .absolute()
@@ -931,7 +932,7 @@ impl Render for PlayerBar {
                 .items_center()
                 .justify_center()
                 .opacity(o)
-                .child(icon(name).size(px(20.)).text_color(on_primary))
+                .child(icon(name).size(px(20.)).text_color(play_ink))
         };
         // A podcast episode trades shuffle for its speed and gets the skips round play (#500).
         let first = if speed_chip {
@@ -983,7 +984,7 @@ impl Render for PlayerBar {
             t(if playing { "player.pause" } else { "player.play" }),
             Some("space"),
             button("toggle")
-                .primary()
+                .map(|b| super::fork::glass::play_button(b, cx)) // Fork: was `.primary()`
                 .size(px(PLAY))
                 // The kit pads a button with children as a labelled one (10 px a side), which
                 // squeezed the 20 px glyphs into 12 and drew the pause bars squashed.
@@ -1227,6 +1228,7 @@ impl Render for PlayerBar {
                     inset: false,
                 },
             ])
+            .map(|d| super::fork::glass::capsule(d, cx)) // Fork: Liquid Glass's capsule
             .when(empty_click, |d| d.on_click(self.panels(|p| p.set_player(!p.player))))
             .child(track)
             .child(center)

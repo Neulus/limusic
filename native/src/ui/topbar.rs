@@ -787,7 +787,8 @@ impl Shell {
         let bar = TitleBar::new()
             .h(px(36.))
             .window_controls(own_buttons)
-            .on_close_window(|_, window, cx| close_main(window, cx));
+            .on_close_window(|_, window, cx| close_main(window, cx))
+            .map(|b| super::fork::glass::title_bar(b, cx)); // Fork: clear on Liquid Glass
         bar.child(
             div()
                 .flex_1()

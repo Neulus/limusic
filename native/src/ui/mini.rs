@@ -208,6 +208,8 @@ fn build(models: Models, zoom: f32) -> impl FnOnce(&mut Window, &mut App) -> Ent
         });
         #[cfg(windows)]
         no_border(window);
+        // Fork: Liquid Glass under the card, cut to its corners. After the zoom, which sizes them.
+        super::fork::glass::adopt(super::fork::glass::Kind::Mini, window, cx);
         cx.new(|cx| MiniPlayer::new(models, window, cx))
     }
 }

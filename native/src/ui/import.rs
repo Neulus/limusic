@@ -843,7 +843,7 @@ impl ImportDialog {
                 let song = next.items.into_iter().find(|i| i.video_id == target.id);
                 return song.map(|s| vec![s]).ok_or_else(|| "not_found".to_owned());
             }
-            st.it.search_songs(client, &q, false).await.map(|r| r.items).map_err(|e| e.to_string())
+            limusic_core::recs::search(&st, &q, false).await // Fork: region fallback
         };
         let asked = self.open_row;
         nav::fetch(cx, job, move |this, got: Result<Vec<SongItem>, String>, cx| {

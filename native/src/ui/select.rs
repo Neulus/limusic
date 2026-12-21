@@ -163,6 +163,13 @@ pub(super) fn bar(bar: Bar, shown: f32, page: WeakEntity<DetailPage>, cx: &App) 
                 &t("player.add_to_playlist"),
                 |p, window, cx| p.add_selected(window, cx),
             ));
+        // Fork: download the ticked songs.
+        row = row.child(act(
+            "select-download",
+            "Download01Icon",
+            &crate::i18n::ft("downloads.action_download_selected"),
+            |p, _, cx| p.download_selected(cx),
+        ));
         match bar.remove {
             // Second click confirms: a bulk removal cannot be undone, and it sits by Clear.
             Some(true) => {

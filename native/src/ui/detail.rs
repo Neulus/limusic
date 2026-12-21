@@ -312,8 +312,8 @@ impl DetailPage {
                             .map(Data::Playlist)
                     }
                     Page::Artist(id) => {
-                        let client = limusic_core::pages::metadata_client(&st)?;
-                        st.it.artist(client, &id).await.map(Data::Artist).map_err(|e| e.to_string())
+                        // Fork: through recs, for its region fallback.
+                        limusic_core::recs::artist(&st, &id).await.map(Data::Artist)
                     }
                     _ => Err("not a detail page".into()),
                 }
@@ -895,6 +895,18 @@ impl DetailPage {
 
     pub(super) fn add_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         super::picker::open_many(self.picked_songs(), false, window, cx);
+    }
+
+    /// Fork: the selection bar's Download (`ui/fork/downloads`).
+    pub(super) fn download_selected(&mut self, cx: &mut Context<Self>) {
+        super::fork::downloads::download_songs(self.picked_songs(), cx);
+    }
+
+    /// Fork: the album header's Download album.
+    pub(in crate::ui) fn download_album(&mut self, cx: &mut Context<Self>) {
+        if let Some(Data::Album(a)) = &self.data {
+            super::fork::downloads::download_album(a, cx);
+        }
     }
 
     /// Only the ticked songs, on repeat (#369): repeat goes on first, or autoplay would append a
@@ -1547,6 +1559,8 @@ impl DetailPage {
                 .border_color(cx.theme().border)
                 .size(px(40.)),
             )
+            // Fork: Download album.
+            .child(super::fork::downloads::album_button(none, cx.entity().downgrade()))
             .child(more_button("album-more", muted, cx, {
                 let page_item = item.clone();
                 move |m, window, cx| {
@@ -1793,6 +1807,10 @@ impl DetailPage {
                     .border_color(cx.theme().border)
                     .size(px(40.)),
             )
+            // Fork: Download playlist and its auto-download, not on On Repeat.
+            .when(id != ON_REPEAT_ID, |d| {
+                d.child(super::fork::downloads::playlist_buttons(id, p.title.clone(), none, cx))
+            })
             .child(more_button("playlist-more", muted, cx, {
                 let page_item = item.clone();
                 let savable = !local && id != ON_REPEAT_ID;

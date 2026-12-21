@@ -484,7 +484,10 @@ impl Settings {
         let current = self.preset();
         let dark = cx.theme().is_dark();
         let view = cx.entity().downgrade();
-        let chips = theme::PRESETS.iter().enumerate().map(|(i, (id, label))| {
+        // Fork: Liquid Glass only where it can be shown (`themeOffered`).
+        let offered =
+            theme::PRESETS.iter().filter(|(id, _)| super::super::fork::glass::offered(id));
+        let chips = offered.enumerate().map(|(i, (id, label))| {
             let on = *id == current;
             let (st, view, id) = (self.state.clone(), view.clone(), *id);
             let (bg, primary) = theme::swatch(id, dark);
@@ -1575,6 +1578,7 @@ fn mock(p: &theme::Palette, cx: &App) -> AnyElement {
         .border_1()
         .border_color(p.border)
         .bg(p.background)
+        .map(|d| super::super::fork::glass::mock_window(d, px(r * 1.6), cx)) // Fork
         .text_color(p.foreground)
         .font_family(p.sans.clone())
         .text_size(px(10.))
@@ -1595,6 +1599,7 @@ fn mock(p: &theme::Palette, cx: &App) -> AnyElement {
                         .bg(p.sidebar)
                         .border_r_1()
                         .border_color(p.sidebar_border)
+                        .map(|d| super::super::fork::glass::mock_side(d, r, cx)) // Fork
                         .child(div().size(px(14.)).mb(px(4.)).rounded_full().bg(p.primary))
                         .child(nav(true, false))
                         .child(nav(false, false))
@@ -1611,6 +1616,7 @@ fn mock(p: &theme::Palette, cx: &App) -> AnyElement {
                         .overflow_hidden()
                         .px(px(12.))
                         .py(px(11.))
+                        .map(|d| super::super::fork::glass::mock_main(d, r, p.border, cx)) // Fork
                         // `.main > * { flex-shrink: 0 }`: the shelf runs off the bottom, as a page
                         // that scrolls on.
                         .child(
@@ -1658,6 +1664,7 @@ fn mock(p: &theme::Palette, cx: &App) -> AnyElement {
                 .border_t_1()
                 .border_color(p.border)
                 .bg(p.card)
+                .map(|d| super::super::fork::glass::mock_bar(d, cx)) // Fork
                 .child(cover)
                 .child(
                     div()

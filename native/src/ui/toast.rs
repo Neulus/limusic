@@ -38,6 +38,56 @@ pub fn success_link(cx: &mut App, msg: impl Into<SharedString>, label: String, u
     show_with(cx, Kind::Success, msg.into(), Some((label, url)));
 }
 
+/// Fork: an info toast with a button that runs `run` and closes it (the web's
+/// `toast.info(msg, { label, run })`: the AI button's way to its settings).
+pub fn info_action(
+    cx: &mut App,
+    msg: impl Into<SharedString>,
+    label: String,
+    run: impl Fn(&mut gpui::Window, &mut App) + 'static,
+) {
+    action_toast(cx, Kind::Info, msg.into(), label, run);
+}
+
+/// Fork: the same as a success (a download's Reveal and Open folder).
+pub fn success_action(
+    cx: &mut App,
+    msg: impl Into<SharedString>,
+    label: String,
+    run: impl Fn(&mut gpui::Window, &mut App) + 'static,
+) {
+    action_toast(cx, Kind::Success, msg.into(), label, run);
+}
+
+fn action_toast(
+    cx: &mut App,
+    kind: Kind,
+    msg: SharedString,
+    label: String,
+    run: impl Fn(&mut gpui::Window, &mut App) + 'static,
+) {
+    let run = std::rc::Rc::new(run);
+    cx.defer(move |cx| {
+        Theme::global_mut(cx).notification.margins.bottom =
+            px(super::foot(cx) + super::updates::lift(cx) + AIR);
+        if let Some(w) = cx.try_global::<super::Main>().and_then(|m| m.window) {
+            let note = note(kind, msg, cx)
+                .action(move |_, _, cx| {
+                    let (me, run) = (cx.entity(), run.clone());
+                    super::widgets::button("toast-action").outline().label(label.clone()).on_click(
+                        move |_, window, cx| {
+                            run(window, cx);
+                            me.update(cx, |n, cx| n.dismiss(window, cx));
+                        },
+                    )
+                })
+                .autohide(true);
+            let w = gpui::AnyWindowHandle::from(w);
+            let _ = w.update(cx, |_, window, cx| window.push_notification(note, cx));
+        }
+    });
+}
+
 fn show(cx: &mut App, kind: Kind, msg: SharedString) {
     show_with(cx, kind, msg, None);
 }

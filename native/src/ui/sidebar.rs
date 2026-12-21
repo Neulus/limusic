@@ -316,6 +316,8 @@ pub struct Sidebar {
     /// A Spotify import in the background, under the links (its own view: it moves four times a
     /// second).
     import: Entity<super::import::Pill>,
+    /// Fork: songs downloading or waiting, under the import's pill (`DownloadSidebarPill`).
+    downloads: Entity<super::fork::downloads::Pill>,
     _subs: Vec<Subscription>,
 }
 
@@ -423,6 +425,7 @@ impl Sidebar {
             keys: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             import: cx.new(super::import::Pill::new),
+            downloads: cx.new(super::fork::downloads::Pill::new), // Fork
             _subs: subs,
         };
         this.layout(cx);
@@ -845,6 +848,8 @@ impl Sidebar {
             (theme.primary, theme.sidebar_foreground, theme.sidebar_accent.opacity(0.5));
         let h = hover.t * (1. - lit);
         let color = motion::mix(motion::mix(fg.opacity(0.7), fg, h), primary, lit);
+        // Fork: Liquid Glass's source list: the glyph in the accent, no bar beside the open one.
+        let (glyph, grow) = super::fork::glass::nav_glyph(color, grow, cx);
         let scale = if motion::still(cx) { 1. } else { motion::lerp(0.4, 1., grow) };
         let rail = self.rail;
         let item = div()
@@ -862,6 +867,7 @@ impl Sidebar {
             .cursor_pointer()
             .text_color(color)
             .bg(primary.opacity(0.1 * lit))
+            .map(|d| super::fork::glass::nav_item(d, lit, cx)) // Fork
             .when(h > 0., |d| {
                 d.child(
                     div()
@@ -886,7 +892,7 @@ impl Sidebar {
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
-            .child(icon(icon_name).size(px(20.)).flex_none().text_color(color));
+            .child(icon(icon_name).size(px(20.)).flex_none().text_color(glyph)); // Fork: glyph
         let item = if rail {
             item.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
         } else {
@@ -1750,7 +1756,7 @@ impl Render for Sidebar {
                 .size_full()
                 // On a narrow window the player bar's card spans the sidebar's foot (D72).
                 .pb(px(super::BAR_H));
-        div().size_full().bg(bg).border_r_1().border_color(border).child(
+        let pane = div().size_full().bg(bg).border_r_1().border_color(border).child(
             div()
                 .size_full()
                 .p_3()
@@ -1762,9 +1768,11 @@ impl Render for Sidebar {
                 .child(self.header(window, cx))
                 .child(nav_items)
                 .child(self.import.clone())
+                .child(self.downloads.clone()) // Fork
                 .child(self.library_head(window, cx))
                 .child(div().mt_1().flex_1().min_h_0().child(rows)),
-        )
+        );
+        super::fork::glass::rail(pane, cx) // Fork: a pane floating on Liquid Glass
     }
 }
 

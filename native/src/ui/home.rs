@@ -535,8 +535,7 @@ impl HomePage {
             cx,
             async move {
                 let client = limusic_core::pages::metadata_client(&st)?;
-                let mut home =
-                    st.it.home(client, params.as_deref()).await.map_err(|e| e.to_string())?;
+                let mut home = limusic_core::recs::home(&st, params.as_deref()).await?; // Fork
                 let mut kept = None;
                 if params.is_none() {
                     find_mixes(&st, client, &mut home).await;

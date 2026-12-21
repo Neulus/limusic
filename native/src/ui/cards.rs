@@ -1722,6 +1722,7 @@ fn play_spot(item: &BrowseItem, id: &ElementId, live: bool, look: Look, cx: &App
             .into_any_element();
     }
     let (primary, on_primary) = (cx.theme().primary, cx.theme().primary_foreground);
+    let on_primary = super::fork::glass::lens_ink(on_primary, cx); // Fork: ink on glass
     motion::reveal(
         div()
             .absolute()
@@ -1729,8 +1730,7 @@ fn play_spot(item: &BrowseItem, id: &ElementId, live: bool, look: Look, cx: &App
             .left_2()
             .size_8()
             .rounded_full()
-            .bg(primary)
-            .shadow_lg()
+            .map(|d| super::fork::glass::lens(d, primary, cx)) // Fork: was `.bg(primary).shadow_lg()`
             .flex()
             .items_center()
             .justify_center()
@@ -1831,6 +1831,7 @@ fn seeded_heading(
         .font_family(theme::heading())
         .text_lg()
         .font_weight(FontWeight::SEMIBOLD)
+        .map(|d| super::fork::glass::heading(d, cx)) // Fork: Liquid Glass's title
         .child(div().min_w_0().truncate().child(title))
         .when_some(more.cloned(), |d, more| {
             d.cursor_pointer()
@@ -1838,7 +1839,7 @@ fn seeded_heading(
                     icon("ArrowRight01Icon")
                         .size(px(18.))
                         .flex_none()
-                        .text_color(muted)
+                        .text_color(super::fork::glass::see_all(muted, cx)) // Fork
                         .group_hover(group, move |s| s.text_color(fg)),
                 )
                 .on_click(move |_, w, cx| more(w, cx))
@@ -1862,7 +1863,11 @@ fn seeded_heading(
         .flex()
         .items_center()
         .gap_2p5()
-        .children(mark.map(|m| icon(m).size_5().flex_none().text_color(primary.opacity(0.7))))
+        // Fork: Liquid Glass's titles carry no glyph.
+        .children(
+            mark.filter(|_| super::fork::glass::heading_glyph(cx))
+                .map(|m| icon(m).size_5().flex_none().text_color(primary.opacity(0.7))),
+        )
         .children(picture)
         .child(div().min_w_0().flex().flex_col().children(line).child(name))
 }

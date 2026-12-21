@@ -31,6 +31,7 @@ impl Settings {
     pub(super) fn playback(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Section> {
         vec![
             Section::new("settings.sections.audio", self.audio(cx)),
+            Section::bare(crate::ui::fork::recs::section(&self.state, window, cx)), // Fork
             Section::new("settings.sections.video", self.video(cx)),
             Section::new("settings.sections.ai_music", vec![self.ai_row(cx)]),
             Section::new(

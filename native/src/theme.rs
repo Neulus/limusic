@@ -10,7 +10,7 @@ use std::sync::RwLock;
 use gpui::{px, App, Global, Hsla, Pixels, SharedString};
 use gpui_component::{oklch, Theme, ThemeConfig, ThemeMode};
 
-const CSS: &str = include_str!("../../ui/src/routes/layout.css");
+pub(crate) const CSS: &str = include_str!("../../ui/src/routes/layout.css");
 
 /// The presets the native app draws, in the web UI's picker order (`THEMES` in theme.svelte.ts).
 /// The labels are names, the same in every language there too.
@@ -24,6 +24,8 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("neon", "Neon"),
     ("breeze", "Breeze"),
     ("amoled", "AMOLED"),
+    // Fork: Liquid Glass, offered on macOS 26 and later only (`ui::fork::glass::offered`).
+    ("glass", "Liquid Glass"),
 ];
 
 /// The settings this app keeps its look under. The web UI keeps its own in the webview's storage,
@@ -83,6 +85,8 @@ pub fn heading() -> SharedString {
 pub struct Extra {
     /// `--card`: the player bar and the side panels.
     pub card: Hsla,
+    /// Fork: Liquid Glass's fills while that theme is on.
+    pub glass: Option<crate::ui::fork::glass::Look>,
 }
 
 impl Global for Extra {}
@@ -138,7 +142,7 @@ fn tokens(preset: &str, dark: bool) -> Vec<(&'static str, &'static str)> {
 }
 
 /// `oklch(L C H)` or `oklch(L C H / A%)`, with `var(--hue)` as `hue` and `var(--art-h)` as `art_h`.
-fn color(value: &str, hue: f32, art_h: f32) -> Option<Hsla> {
+pub(crate) fn color(value: &str, hue: f32, art_h: f32) -> Option<Hsla> {
     let inner = value.strip_prefix("oklch(")?.strip_suffix(')')?;
     let (lch, a) = match inner.split_once('/') {
         Some((lch, a)) => (lch, a.trim()),
@@ -548,7 +552,8 @@ pub fn storage(dark: bool) -> Vec<Hsla> {
 
 /// The saved preset, mode and custom layer, applied.
 pub fn apply_saved(db: &limusic_core::db::Db, cx: &mut App) {
-    let preset = db.get_setting(THEME_KEY).unwrap_or_else(|| "default".into());
+    // Fork: a saved Liquid Glass falls back to Default where it can't be shown.
+    let preset = crate::ui::fork::glass::saved_preset(db);
     let dark = is_dark(db.get_setting(MODE_KEY).as_deref(), cx);
     *CUSTOM.write().unwrap() = Some(Custom::load(db));
     apply(&preset, dark, cx);
@@ -632,7 +637,11 @@ fn family(name: &str) -> Option<SharedString> {
 
 /// Draw everything in `preset`, light or dark. An unknown preset is the default one.
 pub fn apply(preset: &str, dark: bool, cx: &mut App) {
-    let preset = PRESETS.iter().find(|(id, _)| *id == preset).map_or("default", |(id, _)| id);
+    use crate::ui::fork::glass; // Fork
+    let preset = PRESETS
+        .iter()
+        .find(|(id, _)| *id == preset && glass::offered(id)) // Fork: never glass where unshown
+        .map_or("default", |(id, _)| id);
     let custom = custom();
     let art = *ART.read().unwrap();
     // AMOLED stays black in light mode, so the artwork's fills and accent stay in the dark band.
@@ -642,6 +651,15 @@ pub fn apply(preset: &str, dark: bool, cx: &mut App) {
         // The artwork's fills over whichever preset (`.art-tint` in layout.css).
         let light = "html.art-tint:not(.dark):not(.theme-amoled)";
         rule(if art_dark { "html.art-tint.theme-amoled" } else { light }, &mut all, CSS);
+        // Fork: Liquid Glass keeps those fills translucent, on glass.
+        if preset == glass::ID {
+            let sel = if dark {
+                "html.art-tint.dark.theme-glass"
+            } else {
+                "html.art-tint.theme-glass:not(.dark)"
+            };
+            rule(sel, &mut all, CSS);
+        }
     }
     let art_h = art.map_or(0., |a| rgb_hsv(a).0);
     let get = |name: &str| all.iter().rev().find(|(n, _)| *n == name).map(|(_, v)| *v);
@@ -660,7 +678,10 @@ pub fn apply(preset: &str, dark: bool, cx: &mut App) {
         })
         .or_else(|| custom.accent.as_deref().and_then(parse_hex));
 
-    cx.set_global(Extra { card: c("card") });
+    // Fork: under Liquid Glass a card is a lighter layer of glass (`--card: var(--glass-fill)`).
+    let look = (preset == glass::ID).then(|| glass::Look::get(dark)).flatten();
+    let card = look.as_ref().map_or_else(|| c("card"), |g| g.fill);
+    cx.set_global(Extra { card, glass: look.clone() });
 
     // Through the kit's own theme file, so every color its controls derive (button hovers, tab
     // bars, switches, the dialog overlay) follows ours. Setting `theme.colors` alone leaves those
@@ -702,7 +723,11 @@ pub fn apply(preset: &str, dark: bool, cx: &mut App) {
         // The web UI's toast icons: success in primary, a notice in muted text.
         (&mut k.success, primary),
         (&mut k.info, c("muted-foreground")),
-        (&mut k.popover, c("popover")),
+        // Fork: Liquid Glass's menus are see-through for a blur GPUI can't draw: solid here.
+        (
+            &mut k.popover,
+            look.as_ref().map_or_else(|| c("popover"), |_| glass::over(bg, c("popover"))),
+        ),
         (&mut k.popover_foreground, c("popover-foreground")),
         // shadcn's Tabs: a muted track, the open tab on the background, the others dimmed.
         (&mut k.tab_bar_segmented, muted),
@@ -719,9 +744,12 @@ pub fn apply(preset: &str, dark: bool, cx: &mut App) {
         (&mut k.sidebar_accent, c("sidebar-accent")),
         (&mut k.sidebar_accent_foreground, c("sidebar-accent-foreground")),
         (&mut k.sidebar_border, c("sidebar-border")),
-        // `Titlebar.svelte`: the page's background over a faint rule.
-        (&mut k.title_bar, bg),
-        (&mut k.title_bar_border, alpha(c("border"), 0.6)),
+        // `Titlebar.svelte`: the page's background over a faint rule. Fork: clear on glass.
+        (&mut k.title_bar, if look.is_some() { Hsla::transparent_black() } else { bg }),
+        (
+            &mut k.title_bar_border,
+            if look.is_some() { Hsla::transparent_black() } else { alpha(c("border"), 0.6) },
+        ),
     ] {
         *field = Some(hex(value));
     }
@@ -738,6 +766,7 @@ pub fn apply(preset: &str, dark: bool, cx: &mut App) {
         theme.focus_ring = false;
         motion(&mut theme.motion);
     });
+    glass::sync(cx); // Fork: the windows onto glass or off it
 }
 
 /// The web UI's timings for the kit's controls and the app's transitions (`ui::motion`): Svelte's
@@ -821,6 +850,20 @@ mod tests {
             for name in ["background", "card", "popover", "muted", "sidebar"] {
                 let v = get(name).unwrap_or_else(|| panic!("{sel} {name}"));
                 assert!(v.contains("var(--art-h)") && color(v, 0., 200.).is_some(), "{v}");
+            }
+        }
+    }
+
+    /// Fork: the rules `apply` lays over the artwork's for Liquid Glass keep its fills see-through.
+    #[test]
+    fn glass_keeps_its_fills_translucent_under_the_artwork() {
+        for sel in ["html.art-tint.dark.theme-glass", "html.art-tint.theme-glass:not(.dark)"] {
+            let mut out = Vec::new();
+            rule(sel, &mut out, CSS);
+            let get = |name: &str| out.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+            for name in ["popover", "secondary", "muted", "sidebar", "sidebar-accent"] {
+                let v = get(name).unwrap_or_else(|| panic!("{sel} {name}"));
+                assert!(color(v, 0., 200.).is_some_and(|c| c.a < 1.), "{sel} {name}: {v}");
             }
         }
     }

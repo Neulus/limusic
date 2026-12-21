@@ -113,6 +113,11 @@ windows = { version = "0.61", features = [
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
 
+# Fork: Liquid Glass's NSGlassEffectView (ui/fork/glass/mac.rs). The objc2 GPUI's macOS backend
+# already builds, as the Tauri app's glass.rs uses it.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
 # The exe's icon (build.rs). Already built for GPUI's own manifest, so nothing new.
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

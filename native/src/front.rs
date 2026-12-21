@@ -186,6 +186,7 @@ macro_rules! icons {
 icons!(
     Add01Icon,
     AiAudioIcon,
+    AiMagicIcon, // Fork: the lyrics footer's AI translation button
     Alert02Icon,
     AlertCircleIcon,
     ArrowAllDirectionIcon,
@@ -202,6 +203,7 @@ icons!(
     ArrowUpDownIcon,
     ArrowUpNarrowWideIcon,
     ArrowUpRight01Icon,
+    AudioWave01Icon, // Fork: the source picker's auto-sync row
     Bookmark02Icon,
     BookmarkAdd02Icon,
     BookmarkCheck02Icon,
@@ -238,6 +240,7 @@ icons!(
     DatabaseRestoreIcon,
     Delete02Icon,
     DiscordIcon,
+    Download01Icon, // Fork: song downloads
     Download04Icon,
     DriveIcon,
     DynamicShuffleIcon,
@@ -259,6 +262,7 @@ icons!(
     FolderLibraryIcon,
     FolderOpenIcon,
     FolderRemoveIcon,
+    FolderSyncIcon, // Fork: a playlist's auto-download
     FolderTransferIcon,
     FolderUpIcon,
     FullScreenIcon,
@@ -338,6 +342,7 @@ icons!(
     Queue01Icon,
     Radio02Icon,
     Redo02Icon,
+    RefreshIcon, // Fork: AI settings' runtime check, force translate
     Refresh01Icon,
     Refresh03Icon,
     Remove01Icon,

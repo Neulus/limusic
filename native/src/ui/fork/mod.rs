@@ -13,3 +13,23 @@ pub mod align;
 pub mod downloads;
 pub mod glass;
 pub mod recs;
+
+use gpui::{App, Window};
+use serde_json::Value;
+
+/// The engine's events the fork's views follow, from the event pump in `ui::open`. One call per
+/// module.
+pub(super) fn on_event(name: &str, v: &Value, cx: &mut App) {
+    ai::on_event(name, v, cx);
+    align::on_event(name, v, cx);
+    downloads::on_event(name, v, cx);
+}
+
+/// Settings on one of the fork's tabs (`openForkSettings` in `ui/src/lib/fork/nav.ts`). Deferred:
+/// the click that asks is still inside the window's own update.
+pub(super) fn open_settings(tab: super::settings::Tab, window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| super::open_settings_at(tab, window, cx));
+    });
+}

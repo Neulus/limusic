@@ -52,7 +52,7 @@ pub struct DownloadRequest {
 }
 
 /// Live in-memory progress for an active download job.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveProgress {
     pub video_id: String,
@@ -64,7 +64,7 @@ pub struct ActiveProgress {
 }
 
 /// Snapshot pushed to the UI over the `downloads-changed` event and returned by `downloads_list`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadsSnapshot {
     pub paused: bool,
@@ -248,7 +248,7 @@ impl DownloadManager {
 
     pub async fn emit_snapshot(&self) {
         let snap = self.snapshot().await;
-        let _ = self.state.app.emit("downloads-changed", snap);
+        let _ = self.state.app.emit(super::CHANGED, snap);
     }
 
     /// Enqueue one or more songs for download. Returns how many were newly queued.

@@ -27,7 +27,7 @@ mod editor;
 mod effects;
 mod episode;
 mod folders;
-mod fork; // Fork (Neulus/limusic): the fork's screens, ui/src/lib/fork's counterpart
+pub(crate) mod fork; // Fork (Neulus/limusic): the fork's screens, ui/src/lib/fork's counterpart
 mod grid;
 mod history;
 mod home;
@@ -287,6 +287,7 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
                     settings::scrobbling_event(&name, &v, cx);
                     together::on_event(&name, &v, cx);
                     devices::on_event(&name, &v, cx);
+                    fork::on_event(&name, &v, cx); // Fork: AI translation, lyrics timing
                     output::on_event(&name, cx);
                     karaoke::on_event(&name, &v, cx);
                     topbar::on_event(&name, &v, cx);
@@ -419,6 +420,9 @@ fn main_window(
         let shell = cx.new(|cx| Shell::new(models, window, cx));
         cx.global_mut::<Ui>().shell = Some(shell.downgrade());
         made = Some(shell.clone());
+        // Fork: Liquid Glass under the window, its corners following it into fullscreen.
+        fork::glass::adopt(fork::glass::Kind::Main, window, cx);
+        shell.update(cx, |_, cx| fork::glass::watch(window, cx));
         let focus = shell.read(cx).focus.clone();
         window.focus(&focus, cx);
         cx.new(|cx| Root::new(shell, window, cx))
@@ -685,6 +689,9 @@ pub struct Panels {
     pub before_comments: Tab,
     /// The lyrics enlarged: over the whole view in the player, over the page as a side panel.
     pub big: bool,
+    /// Fork: the enlarged lyrics tab as the view was closed on it, put back when it reopens
+    /// (NowPlaying.svelte's `np.lyricsExpanded`).
+    pub big_kept: bool,
     pub queue: bool,
     pub lyrics: bool,
     /// The classic player layout (`appearance.classicPlayer`).
@@ -725,6 +732,7 @@ impl Default for Panels {
             tab: Tab::Queue,
             before_comments: Tab::Queue,
             big: false,
+            big_kept: false, // Fork
             queue: false,
             lyrics: false,
             classic: false,
@@ -823,8 +831,14 @@ impl Panels {
         self.big &= tab == Tab::Lyrics;
     }
     pub fn set_player(&mut self, open: bool) {
+        // Fork: the enlarged lyrics tab survives closing and reopening the view.
+        if open {
+            self.big = self.big_kept && !self.untabbed && self.tab == Tab::Lyrics;
+        } else {
+            self.big_kept = self.big && self.tabs();
+            self.big = false;
+        }
         self.player = open;
-        self.big = false;
     }
     /// The line under the cover: the enlarged lyrics tab, which Esc steps back out of; untabbed,
     /// the lyrics panel.
@@ -1703,6 +1717,7 @@ impl Render for Shell {
             .relative()
             .flex()
             .flex_col()
+            .map(|d| fork::glass::page(d, cx)) // Fork: Liquid Glass's inset page
             .child({
                 let origin = cx.global::<Ui>().hover.read(cx).origin.clone();
                 gpui::canvas(
@@ -1800,7 +1815,7 @@ impl Render for Shell {
                 )
             });
 
-        self.root(bg, fg, cx)
+        self.root(fork::glass::frame(bg, cx), fg, cx) // Fork: clear on Liquid Glass
             .child(crate::probe::mark())
             .child(titlebar)
             .child(

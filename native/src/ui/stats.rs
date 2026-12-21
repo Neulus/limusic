@@ -197,8 +197,7 @@ impl StatsPage {
             self.photos.insert(id.clone(), None);
             let (st, key) = (self.state.clone(), id.clone());
             let job = async move {
-                let client = limusic_core::pages::metadata_client(&st).ok()?;
-                let page = st.it.artist(client, &key).await.ok()?;
+                let page = limusic_core::recs::artist(&st, &key).await.ok()?; // Fork
                 page.avatar.or(page.thumbnail)
             };
             fetch(cx, job, move |this, src, cx| {

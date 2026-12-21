@@ -50,9 +50,11 @@ enum Tab {
     Songs,
     Uploads,
     Local,
+    // Fork: Library ▸ Downloads (`ui/fork/downloads`).
+    Downloads,
 }
 
-const TABS: [(Tab, &str, &str); 7] = [
+const TABS: [(Tab, &str, &str); 8] = [
     (Tab::All, "common.all", "SquareStackIcon"),
     (Tab::Playlists, "library.playlists_tab", "Playlist02Icon"),
     (Tab::Albums, "library.albums_tab", "MusicNoteSquare02Icon"),
@@ -60,6 +62,7 @@ const TABS: [(Tab, &str, &str); 7] = [
     (Tab::Songs, "library.songs_tab", "MusicNote01Icon"),
     (Tab::Uploads, "library.uploads_tab", "CloudUploadIcon"),
     (Tab::Local, "library.local_tab", "DriveIcon"),
+    (Tab::Downloads, "downloads.library_tab", "Download01Icon"), // Fork
 ];
 
 /// Library ▸ Artists: the artists behind your songs, or the ones you subscribe to.
@@ -268,6 +271,8 @@ enum Row {
     LocalBar,
     /// The n-th song the filter lets through.
     Song(usize),
+    /// Fork: Downloads' row n, by a key that changes with what it shows.
+    Downloads(usize, u64),
     /// Under it all: a note, a skeleton, the next page loading, a retry.
     Foot,
 }
@@ -400,6 +405,8 @@ pub struct LibraryPage {
     /// What plays: the song and its album, for the playing mark on rows and cards.
     now: Option<(String, Option<String>)>,
     wash: BandWash,
+    /// Fork: the Downloads tab's rows and filter.
+    downloads: super::fork::downloads::LibTab,
     _subs: Vec<Subscription>,
 }
 
@@ -525,6 +532,13 @@ impl LibraryPage {
             width: content_w(window, cx),
             now,
             wash: BandWash::default(),
+            // Fork: lays out again when the downloads move, while the tab is on screen.
+            downloads: super::fork::downloads::LibTab::new(window, cx, |this: &mut Self, cx| {
+                if this.tab == Tab::Downloads {
+                    this.layout(false, cx);
+                    cx.notify();
+                }
+            }),
             _subs: subs,
         };
         me.layout(true, cx);
@@ -607,6 +621,11 @@ impl LibraryPage {
         self.layout(true, cx);
         self.enter(cx);
         cx.notify();
+    }
+
+    /// Fork: opens on Downloads (`/library?tab=downloads`).
+    pub(in crate::ui) fn open_downloads(&mut self, cx: &mut Context<Self>) {
+        self.open_tab(Tab::Downloads, cx);
     }
 
     /// What opening the tab asks for. Songs and Uploads load once and keep their pages (the web UI
@@ -1003,6 +1022,11 @@ impl LibraryPage {
                     }
                 }
             }
+            // Fork
+            Tab::Downloads => {
+                let keys = self.downloads.layout(cx);
+                rows.extend(keys.into_iter().enumerate().map(|(i, k)| Row::Downloads(i, k)));
+            }
             _ => {
                 if matches!(self.tab, Tab::Artists | Tab::Uploads) && signed_in
                     || self.tab == Tab::Playlists && self.splits(cx)
@@ -1142,6 +1166,11 @@ impl LibraryPage {
             Row::Folders => self.folders(cx),
             Row::LocalBar => self.local_bar(cx),
             Row::Song(k) => self.song(k, cx),
+            // Fork
+            Row::Downloads(i, _) => {
+                let now = self.now.as_ref().map(|(id, _)| id.as_str());
+                self.downloads.row(i, now, window, cx)
+            }
             Row::Foot => self.foot(cx),
         }
     }
@@ -1156,7 +1185,11 @@ impl LibraryPage {
             .max_w_full()
             .selected_index(TABS.iter().position(|(tab, ..)| *tab == self.tab).unwrap_or(0))
             .on_click(cx.listener(|this, ix: &usize, _, cx| this.open_tab(TABS[*ix].0, cx)))
-            .children(TABS.iter().map(|&(_, key, icon_name)| icon_tab(icon_name, t(key), 6.)));
+            .children(TABS.iter().map(|&(tab, key, icon_name)| {
+                // Fork: the Downloads tab's name is the fork's string.
+                let label = if tab == Tab::Downloads { crate::i18n::ft(key) } else { t(key) };
+                icon_tab(icon_name, label, 6.)
+            }));
         div()
             .w_full()
             .px_6()

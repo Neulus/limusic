@@ -1,37 +1,23 @@
-//! Fork: Tauri IPC commands for song downloading, configuration, and watched playlists.
+//! Fork: Tauri IPC commands for song downloading, configuration, and watched playlists. The
+//! logic is the engine's (`limusic_core::downloads`), shared with the native app.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use innertube::SongItem;
-use serde::Serialize;
 
 use limusic_core::state::AppState;
 
-use limusic_core::downloads::config::{default_download_dir, DownloadConfig, WatchedPlaylist};
+use limusic_core::downloads::config::DownloadConfig;
 use limusic_core::downloads::ffmpeg::{self, FfmpegInfo};
-use limusic_core::downloads::manager::{
-    open_folder_in_os, reveal_file_in_os, DownloadManager, DownloadRequest, DownloadsSnapshot,
-};
-use limusic_core::downloads::template::{self, TemplateContext};
+use limusic_core::downloads::manager::{DownloadManager, DownloadRequest, DownloadsSnapshot};
+use limusic_core::downloads::{self, ConfigResponse};
 
 type St<'a> = tauri::State<'a, Arc<AppState>>;
 type Dm<'a> = tauri::State<'a, Arc<DownloadManager>>;
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DownloadConfigResponse {
-    pub config: DownloadConfig,
-    pub default_dir: String,
-    pub resolved_dir: String,
-}
-
 #[tauri::command]
-pub fn downloads_get_config(state: St<'_>) -> DownloadConfigResponse {
-    let config = DownloadConfig::load(&state.db);
-    let default_dir = default_download_dir(state.data_dir()).to_string_lossy().into_owned();
-    let resolved_dir = config.resolved_dir(state.data_dir()).to_string_lossy().into_owned();
-    DownloadConfigResponse { config, default_dir, resolved_dir }
+pub fn downloads_get_config(state: St<'_>) -> ConfigResponse {
+    downloads::config(&state)
 }
 
 #[tauri::command]
@@ -39,22 +25,13 @@ pub async fn downloads_set_config(
     state: St<'_>,
     dm: Dm<'_>,
     config: DownloadConfig,
-) -> Result<DownloadConfigResponse, String> {
-    let cfg = config.validated()?;
-    cfg.save(&state.db)?;
-    dm.on_config_updated(&cfg).await;
-    let default_dir = default_download_dir(state.data_dir()).to_string_lossy().into_owned();
-    let resolved_dir = cfg.resolved_dir(state.data_dir()).to_string_lossy().into_owned();
-    Ok(DownloadConfigResponse { config: cfg, default_dir, resolved_dir })
+) -> Result<ConfigResponse, String> {
+    downloads::set_config(&state, &dm, config).await
 }
 
 #[tauri::command]
 pub fn downloads_preview_path(state: St<'_>, config: DownloadConfig) -> String {
-    let dir = config.resolved_dir(state.data_dir());
-    let ext = config.format.extension_for_mime("audio/mp4");
-    let rendered =
-        template::render_path(&dir, config.effective_template(), &TemplateContext::sample(), ext);
-    rendered.to_string_lossy().into_owned()
+    downloads::preview_path(&state, &config)
 }
 
 #[tauri::command]
@@ -132,16 +109,12 @@ pub async fn downloads_verify(dm: Dm<'_>) -> Result<usize, String> {
 
 #[tauri::command]
 pub fn downloads_open_folder(state: St<'_>, path: Option<String>) -> Result<(), String> {
-    let dir = match path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => PathBuf::from(p),
-        None => DownloadConfig::load(&state.db).resolved_dir(state.data_dir()),
-    };
-    open_folder_in_os(&dir)
+    downloads::open_folder(&state, path.as_deref())
 }
 
 #[tauri::command]
 pub fn downloads_reveal_file(path: String) -> Result<(), String> {
-    reveal_file_in_os(&PathBuf::from(path))
+    downloads::reveal_file(&path)
 }
 
 #[tauri::command]
@@ -152,27 +125,12 @@ pub async fn downloads_watch_playlist(
     title: String,
     sync_now: bool,
 ) -> Result<usize, String> {
-    let mut cfg = DownloadConfig::load(&state.db);
-    if !cfg.auto_download.watched_playlists.iter().any(|p| p.id == playlist_id) {
-        cfg.auto_download.watched_playlists.push(WatchedPlaylist {
-            id: playlist_id.clone(),
-            title: title.clone(),
-            last_synced_at: None,
-        });
-        cfg.save(&state.db)?;
-    }
-    if sync_now {
-        dm.sync_playlist(&playlist_id, Some(title), true).await
-    } else {
-        Ok(0)
-    }
+    downloads::watch_playlist(&state, &dm, &playlist_id, &title, sync_now).await
 }
 
 #[tauri::command]
 pub fn downloads_unwatch_playlist(state: St<'_>, playlist_id: String) -> Result<(), String> {
-    let mut cfg = DownloadConfig::load(&state.db);
-    cfg.auto_download.watched_playlists.retain(|p| p.id != playlist_id);
-    cfg.save(&state.db)
+    downloads::unwatch_playlist(&state, &playlist_id)
 }
 
 #[tauri::command]
