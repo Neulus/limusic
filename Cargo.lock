@@ -3677,7 +3677,7 @@ dependencies = [
 
 [[package]]
 name = "limusic-core"
-version = "1.5.19"
+version = "1.5.20"
 dependencies = [
  "any_ascii",
  "base64 0.22.1",
@@ -3726,7 +3726,7 @@ dependencies = [
 
 [[package]]
 name = "limusic-login"
-version = "1.5.19"
+version = "1.5.20"
 dependencies = [
  "dirs 6.0.0",
  "innertube",
