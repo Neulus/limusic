@@ -54,6 +54,9 @@ pub struct AlignConfig {
     pub quant: String,
     /// `auto`, `cpu` or `gpu` (karaoke's `DevicePref` keys).
     pub device: String,
+    /// Align once, then again with each line nudged toward where most of it landed: fewer words
+    /// thrown far off, at about three times the (small) alignment cost.
+    pub line_zones: bool,
 }
 
 impl Default for AlignConfig {
@@ -64,6 +67,7 @@ impl Default for AlignConfig {
             model: DEFAULT_MODEL.into(),
             quant: "auto".into(),
             device: "cpu".into(),
+            line_zones: true,
         }
     }
 }
@@ -84,6 +88,20 @@ impl AlignConfig {
     /// The aligner does anything at all.
     pub fn active(&self) -> bool {
         (self.mode != Mode::Off || self.pick_source) && !self.model.is_empty()
+    }
+
+    /// The alignment cache key: the model, and whether line zones shaped the timing, so turning
+    /// them on or off re-times songs instead of showing the other decoder's result.
+    pub fn align_key(&self) -> String {
+        if self.line_zones {
+            format!("{}#line-zones", self.model)
+        } else {
+            self.model.clone()
+        }
+    }
+
+    pub fn zones(&self) -> Option<lyric_align::LineZones> {
+        self.line_zones.then(lyric_align::LineZones::default)
     }
 
     pub fn device_pref(&self) -> karaoke::device::DevicePref {
@@ -140,10 +158,18 @@ mod tests {
 
     #[test]
     fn json_round_trips_in_camel_case() {
-        let json = r#"{"mode":"line","pickSource":true,"model":"o/n","quant":"q4","device":"cpu"}"#;
+        let json = r#"{"mode":"line","pickSource":true,"model":"o/n","quant":"q4","device":"cpu","lineZones":false}"#;
         let c: AlignConfig = serde_json::from_str(json).unwrap();
         assert_eq!(c.mode, Mode::Line);
-        assert!(c.pick_source);
+        assert!(c.pick_source && !c.line_zones);
         assert_eq!(serde_json::to_string(&c).unwrap(), json);
+    }
+
+    #[test]
+    fn line_zones_default_on_for_saved_configs_and_key_the_cache() {
+        let c: AlignConfig = serde_json::from_str(r#"{"mode":"all","model":"o/n"}"#).unwrap();
+        assert!(c.line_zones);
+        assert_eq!(c.align_key(), "o/n#line-zones");
+        assert_eq!(AlignConfig { line_zones: false, ..c }.align_key(), "o/n");
     }
 }

@@ -16,6 +16,7 @@ pub mod model;
 pub mod pick;
 pub mod score;
 
+pub use decode::LineZones;
 pub use engine::{Emissions, Engine, EngineOptions};
 pub use g2p::SongLang;
 pub use model::{ModelDir, ModelSource, Quant};
@@ -108,26 +109,45 @@ impl Decoder {
 
     /// Word timings of the whole lyric, or `None` when it has more phones than the recording can
     /// hold even at double frame rate. Words without phones get a zero-length span at the end of
-    /// the word before them (or the start of the next, for a leading one).
-    pub fn align(&self, em: &Emissions, lyric: &Prepared) -> Option<Vec<LineTiming>> {
+    /// the word before them (or the start of the next, for a leading one). With `line_zones`, the
+    /// lyric is aligned again with each line nudged toward where most of it landed (see
+    /// [`LineZones`]); its lines need to be the lyric's real lines.
+    pub fn align(
+        &self,
+        em: &Emissions,
+        lyric: &Prepared,
+        line_zones: Option<&LineZones>,
+    ) -> Option<Vec<LineTiming>> {
         let mut ids = Vec::new();
         let mut inter_word = vec![true];
-        for words in &lyric.phones {
+        let mut line_of = Vec::new();
+        for (line, words) in lyric.phones.iter().enumerate() {
             for w in words {
                 for (k, &id) in w.iter().enumerate() {
                     ids.push(id);
                     inter_word.push(k + 1 == w.len());
+                    line_of.push(line);
                 }
             }
         }
-        let mut spans = decode::banded::forced_align(
-            em,
-            &ids,
-            &inter_word,
-            self.vocab.blank as usize,
-            self.decode.blank_bias,
-            self.decode.intra_word_blank_penalty,
-        )?;
+        let pass = |zones: Option<&decode::Zones>| {
+            decode::banded::forced_align(
+                em,
+                &ids,
+                &inter_word,
+                self.vocab.blank as usize,
+                self.decode.blank_bias,
+                self.decode.intra_word_blank_penalty,
+                zones,
+            )
+        };
+        let mut spans = pass(None)?;
+        if let Some(cfg) = line_zones {
+            for _ in 1..cfg.passes {
+                let zones = decode::line_zones(&spans, &line_of, cfg, em.frame_sec);
+                spans = pass(Some(&zones))?;
+            }
+        }
         decode::word_onsets(&mut spans, &ids, &inter_word[..ids.len()], self.vocab.unk, |id| {
             self.vowels[id as usize]
         });

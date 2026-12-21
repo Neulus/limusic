@@ -11,7 +11,8 @@ use karaoke::runtime::RuntimeReady;
 use lyric_align::pick::{Candidate, Verdict, WRONG_SONG};
 use lyric_align::score;
 use lyric_align::{
-    Decoder, Emissions, Engine, EngineOptions, ModelDir, ModelSource, Prepared, Quant, SongLang,
+    Decoder, Emissions, Engine, EngineOptions, LineZones, ModelDir, ModelSource, Prepared, Quant,
+    SongLang,
 };
 use serde::Serialize;
 
@@ -498,7 +499,9 @@ impl Align {
             && !lyric.pinned
             && !db.with_raw_conn(|c| store::picked(c, id, &cfg.model));
         let align = cfg.mode.covers(kind(&lyric))
-            && db.with_raw_conn(|c| store::get(c, id, &lyric_hash(&lyric), &cfg.model)).is_none();
+            && db
+                .with_raw_conn(|c| store::get(c, id, &lyric_hash(&lyric), &cfg.align_key()))
+                .is_none();
         if !pick && !align {
             return Ok(());
         }
@@ -519,7 +522,7 @@ impl Align {
         let shown = prepare(decoder, &lyric);
         let mut result = Ok(());
         if align {
-            result = self.align_and_store(id, &cfg.model, decoder, &em, &lyric, &shown);
+            result = self.align_and_store(id, &cfg, decoder, &em, &lyric, &shown);
         }
         if let Some(others) = others {
             self.stage(id, "pick", 0.0);
@@ -527,7 +530,7 @@ impl Align {
                 self.pick(id, &lyric, &shown, others, &em, decoder, &cfg.model)
             {
                 result = if cfg.mode.covers(kind(&chosen)) {
-                    self.align_and_store(id, &cfg.model, decoder, &em, &chosen, &prepared)
+                    self.align_and_store(id, &cfg, decoder, &em, &chosen, &prepared)
                 } else {
                     let _ = self.state.app.emit("lyrics-updated", id);
                     Ok(())
@@ -540,7 +543,7 @@ impl Align {
     fn align_and_store(
         &self,
         id: &str,
-        model: &str,
+        cfg: &AlignConfig,
         decoder: &Decoder,
         em: &Emissions,
         lyric: &Lyrics,
@@ -548,12 +551,14 @@ impl Align {
     ) -> Result<(), String> {
         self.stage(id, "align", 0.0);
         let started = Instant::now();
-        let lines = align_lines(decoder, em, lyric, prepared)?;
+        let lines = align_lines(decoder, em, lyric, prepared, cfg.zones().as_ref())?;
         tracing::info!(target: "app_lib::align", id, phones = prepared.phones.phone_count(),
             align_ms = started.elapsed().as_millis() as u64, "word alignment");
         self.state
             .db
-            .with_raw_conn(|c| store::put(c, id, &lyric_hash(lyric), model, &lines, now()))
+            .with_raw_conn(|c| {
+                store::put(c, id, &lyric_hash(lyric), &cfg.align_key(), &lines, now())
+            })
             .map_err(|e| e.to_string())?;
         let _ = self.state.app.emit("lyrics-updated", id);
         Ok(())
@@ -862,10 +867,11 @@ fn align_lines(
     em: &Emissions,
     lyric: &Lyrics,
     reading: &Reading,
+    zones: Option<&LineZones>,
 ) -> Result<Vec<StoredLine>, String> {
     let units = &reading.units;
     let timing = decoder
-        .align(em, &reading.phones)
+        .align(em, &reading.phones, zones)
         .ok_or("the lyric has more sounds than the recording can hold")?;
     let shift = |t: u64| (t as i64 + lyric.offset_ms).max(0) as u64;
     let ms = |s: f64| (s * 1000.0).round().max(0.0) as u64;
@@ -1018,7 +1024,8 @@ mod tests {
         assert!(same_input(&lyric, &different));
         different.lines[1].words.as_mut().unwrap()[2].bg = false;
         assert!(!same_input(&lyric, &different));
-        let stored = align_lines(&d, &em, &lyric, &prepare(&d, &lyric)).unwrap();
+        let zones = LineZones::default();
+        let stored = align_lines(&d, &em, &lyric, &prepare(&d, &lyric), Some(&zones)).unwrap();
         assert_eq!(stored.len(), 3);
         // Line 1: split words spell the line; every word timed near where it was sung.
         let l0: String = stored[0].words.iter().map(|w| w.text.as_str()).collect();

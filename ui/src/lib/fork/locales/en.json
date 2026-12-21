@@ -98,6 +98,8 @@
 		"mode_all": "All lyrics",
 		"pick": "Auto-select lyrics",
 		"pick_hint": "Choose the source that best matches the audio.",
+		"line_zones": "Keep lines together",
+		"line_zones_hint": "Re-align each line around where most of it was heard. Fewer stray words.",
 		"model": "Model source",
 		"model_hint": "Local folder or Hugging Face repository.",
 		"model_placeholder": "Folder path or owner/model[@revision]",

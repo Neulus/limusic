@@ -151,7 +151,7 @@ impl Hook {
         let kind = kind(lyrics);
         let (timed, needs_alignment) = if cfg.mode.covers(kind) {
             let hash = lyric_hash(lyrics);
-            match state.db.with_raw_conn(|c| store::get(c, id, &hash, &cfg.model)) {
+            match state.db.with_raw_conn(|c| store::get(c, id, &hash, &cfg.align_key())) {
                 // A rejected alignment is still a cache hit.
                 Some(lines) => (apply(lyrics, &lines, kind), false),
                 None => (0, true),
