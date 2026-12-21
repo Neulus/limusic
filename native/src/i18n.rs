@@ -37,6 +37,20 @@ const CATALOGS: &[(&str, &str)] = &[
     ("bg", include_str!("../../ui/src/lib/locales/bg.json")),
 ];
 
+/// Fork: the fork's own strings (`ui/src/lib/fork/locales`, the web's `ft()`), kept out of the
+/// Weblate catalogs above so upstream's catalog updates never conflict with them.
+const FORK_CATALOGS: &[(&str, &str)] = &[
+    ("en", include_str!("../../ui/src/lib/fork/locales/en.json")),
+    ("ko", include_str!("../../ui/src/lib/fork/locales/ko.json")),
+];
+
+static FORK: std::sync::LazyLock<Vec<(&'static str, Value)>> = std::sync::LazyLock::new(|| {
+    FORK_CATALOGS.iter().map(|(id, json)| (*id, parse(json))).collect()
+});
+
+/// The language [`ft`] reads, set by [`init`].
+static FORK_LOCALE: RwLock<&'static str> = RwLock::new("en");
+
 struct Catalogs {
     en: Value,
     active: Option<Value>,
@@ -58,6 +72,7 @@ pub fn init(locale: Option<&str>) {
     let mut c = CATALOG.write().unwrap();
     let en = c.take().map_or_else(|| parse(CATALOGS[0].1), |c| c.en);
     *c = Some(Catalogs { en, active });
+    *FORK_LOCALE.write().unwrap() = current(locale);
 }
 
 /// The language the window speaks, as the `locale` setting stores it.
@@ -128,6 +143,23 @@ pub fn coverage(id: &str) -> f32 {
     ALL.iter().find(|(l, _)| *l == id).map_or(1., |(_, c)| c.min(1.))
 }
 
+/// Fork: the fork's string for `key` (`ui/src/lib/fork/locales`), English when the window's
+/// language lacks it, or the key itself when even English does.
+pub fn ft(key: &str) -> String {
+    let locale = *FORK_LOCALE.read().unwrap();
+    let find = |id: &str| FORK.iter().find(|(l, _)| *l == id).and_then(|(_, c)| lookup(c, key));
+    find(locale).or_else(|| find("en")).unwrap_or(key).to_owned()
+}
+
+/// [`ft`] with `{name}` placeholders filled; an unknown one is left as written.
+pub fn ftf(key: &str, params: &[(&str, &str)]) -> String {
+    let mut s = ft(key);
+    for (k, v) in params {
+        s = s.replace(&format!("{{{k}}}"), v);
+    }
+    s
+}
+
 /// [`t`] with `{name}` placeholders filled; an unknown one is left as written.
 pub fn tf(key: &str, params: &[(&str, &str)]) -> String {
     let mut s = t(key);
@@ -155,6 +187,14 @@ mod tests {
     }
 
     #[test]
+    fn fork_strings_fall_back_to_english() {
+        assert_eq!(ft("common.save"), "Save");
+        assert_eq!(ft("no.such.key"), "no.such.key");
+        let ko = &FORK.iter().find(|(l, _)| *l == "ko").unwrap().1;
+        assert!(lookup(ko, "common.save").is_some_and(|s| s != "Save"));
+    }
+
+    #[test]
     fn every_registered_language_has_its_catalog() {
         let listed = locales();
         assert!(listed.len() >= 20 && listed[0] == ("en", "English", "English"));
@@ -171,7 +211,14 @@ mod tests {
     #[test]
     fn every_key_used_is_in_en_json() {
         let en = parse(CATALOGS[0].1);
-        let sections: Vec<&str> = en.as_object().unwrap().keys().map(String::as_str).collect();
+        let fork_en = parse(FORK_CATALOGS[0].1);
+        let sections: Vec<&str> = en
+            .as_object()
+            .unwrap()
+            .keys()
+            .chain(fork_en.as_object().unwrap().keys())
+            .map(String::as_str)
+            .collect();
         let mut stack = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
         let mut checked = 0;
         while let Some(path) = stack.pop() {
@@ -188,8 +235,8 @@ mod tests {
                     });
                 if keyish && sections.contains(&ns) {
                     assert!(
-                        lookup(&en, lit).is_some(),
-                        "{} names {lit}, which en.json lacks",
+                        lookup(&en, lit).is_some() || lookup(&fork_en, lit).is_some(),
+                        "{} names {lit}, which en.json (or the fork's) lacks",
                         path.display()
                     );
                     checked += 1;
