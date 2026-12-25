@@ -75,7 +75,7 @@
 	import { listDrafts } from '$lib/lyricsedit';
 	import EnhancedLyricsSettings from '$lib/components/EnhancedLyricsSettings.svelte';
 	import LanguagePicker from '$lib/components/LanguagePicker.svelte';
-	import { AiSettings, AlignSettings, DownloadSettings, RecsSettings, forkTabs, takeForkSettingsTab } from '$lib/fork';
+	import { AiSettings, AlignSettings, DownloadSettings, RecsSettings, forkTabs, ft, takeForkSettingsTab } from '$lib/fork';
 
 	type TabId = SettingsTab;
 	const TABS = $derived<{ id: TabId; label: string; hint: string; icon: typeof Settings02Icon }[]>([
@@ -482,6 +482,7 @@
 	const updateBannerOn = $derived(settings.update_banner !== 'false');
 	const betaOn = $derived(settings.update_channel === 'beta');
 	const trayOn = $derived(settings.close_to_tray !== 'false');
+	const menubarTitleOn = $derived(settings.menubar_title === 'true'); // Fork
 	const trackNotificationsOn = $derived(settings.track_notifications === 'true');
 	const trackNotificationsFocusedOn = $derived(settings.track_notifications_focused === 'true');
 	const playOnStartOn = $derived(settings.play_on_start === 'true');
@@ -701,6 +702,12 @@
 	async function setTray(on: boolean) {
 		settings.close_to_tray = on ? 'true' : 'false';
 		await api.setSetting('close_to_tray', settings.close_to_tray);
+	}
+
+	// Fork: the song's title next to the macOS menu bar icon.
+	async function setMenubarTitle(on: boolean) {
+		settings.menubar_title = on ? 'true' : 'false';
+		await api.setSetting('menubar_title', settings.menubar_title);
 	}
 
 	async function setTrackNotifications(on: boolean) {
@@ -1037,6 +1044,14 @@
 									desc: t('settings.general.close_to_tray_hint'),
 									control: traySwitch
 								})}
+								{#if IS_MAC}
+									<!-- Fork -->
+									{@render row({
+										title: ft('menubar.title'),
+										desc: ft('menubar.title_hint'),
+										control: menubarTitleSwitch
+									})}
+								{/if}
 								{@render row({
 									title: t('settings.general.track_notifications'),
 									desc: t('settings.general.track_notifications_hint'),
@@ -1531,6 +1546,7 @@
 
 {#snippet historySwitch()}<Switch checked={historyOn} onCheckedChange={setHistory} />{/snippet}
 {#snippet traySwitch()}<Switch checked={trayOn} onCheckedChange={setTray} />{/snippet}
+{#snippet menubarTitleSwitch()}<Switch checked={menubarTitleOn} onCheckedChange={setMenubarTitle} />{/snippet}
 {#snippet trackNotificationsSwitch()}<Switch
 		checked={trackNotificationsOn}
 		onCheckedChange={setTrackNotifications}

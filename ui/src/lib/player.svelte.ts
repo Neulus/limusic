@@ -2020,8 +2020,13 @@ export function initApp(mini = false): () => void {
 			// it's the one hook that sees them all. Never count plays here: skips and the track
 			// restored at launch land here too. Plays are counted in Rust, past the history
 			// threshold (#497).
-			pl.touchPick(personal, n.videoId);
-			savePersonal();
+			// Fork: the main window's alone. Every window loads its own copy of `personal` once and
+			// saves it whole, so the menu bar player, which stays loaded next to the app, would put
+			// an old copy back over newer shortcuts and searches on each track.
+			if (!mini) {
+				pl.touchPick(personal, n.videoId);
+				savePersonal();
+			}
 			// Warm the music video now rather than when the view opens: the resolve is a round trip
 			// to YouTube, and paid here it overlaps the track starting instead of the user's click.
 			// Not in the mini player, which has no player view to show it in.

@@ -35,6 +35,8 @@ mod local;
 mod lyrics;
 mod matugen;
 mod media;
+#[cfg(target_os = "macos")]
+mod menubar; // Fork: menu bar player
 mod mini;
 mod native;
 #[cfg(target_os = "linux")]
@@ -1918,6 +1920,13 @@ pub fn run() {
             align::commands::align_clear_cache,
             align::commands::align_song_state,
             align::commands::align_retry,
+            // Fork: menu bar player (src-tauri/src/menubar.rs).
+            #[cfg(target_os = "macos")]
+            menubar::menubar_resize,
+            #[cfg(target_os = "macos")]
+            menubar::menubar_hide,
+            #[cfg(target_os = "macos")]
+            menubar::menubar_appearance,
         ]))
         .on_window_event(|window, event| {
             glass::on_window_event(window, event); // Fork: Liquid Glass corners
@@ -2009,7 +2018,8 @@ fn only_ui<R: tauri::Runtime>(
     handler: impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
 ) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
-        if matches!(invoke.message.webview_ref().label(), "main" | mini::LABEL) {
+        // Fork: `menubar` is the menu bar player (menubar.rs), macOS only.
+        if matches!(invoke.message.webview_ref().label(), "main" | mini::LABEL | "menubar") {
             return handler(invoke);
         }
         invoke.resolver.reject("not allowed from this webview");
@@ -2171,7 +2181,9 @@ mod tests {
             .invoke_handler(super::only_ui(tauri::generate_handler![ping]))
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
-        for (label, allowed) in [("main", true), ("mini", true), ("cipher", false)] {
+        for (label, allowed) in
+            [("main", true), ("mini", true), ("menubar", true), ("cipher", false)]
+        {
             let wv =
                 tauri::WebviewWindowBuilder::new(&app, label, Default::default()).build().unwrap();
             let res = tauri::test::get_ipc_response(

@@ -36,6 +36,13 @@ pub fn glass_set(
             return Ok(false);
         }
 
+        // The menu bar player is always on glass, its own (`menubar.rs`), and its page sits inside
+        // that view: taking "the glass" off its window would take the page with it. Answered as
+        // done, because a no makes the UI save the default theme.
+        if window.label() == crate::menubar::LABEL {
+            return Ok(on);
+        }
+
         // The mini player is created transparent and paints its own rounded card (`mini.rs`).
         // The main window is opaque unless glass is on, so the system frame and the resize
         // backdrop keep the window colour for every other theme.

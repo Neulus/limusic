@@ -290,7 +290,7 @@ pub async fn get_queue(state: St<'_>) -> Result<serde_json::Value, String> {
 /// `visitor_data`) and internal blobs (`queue_json`, `queue_index`, `queue_position`) never cross
 /// into the webview: they'd otherwise ship the login credential to the renderer on every open, and
 /// the webview can't overwrite them either.
-pub(crate) const UI_SETTINGS: [&str; 34] = [
+pub(crate) const UI_SETTINGS: [&str; 35] = [
     "volume",
     "proxy",
     "quality",
@@ -325,6 +325,7 @@ pub(crate) const UI_SETTINGS: [&str; 34] = [
     "crossfade",
     "crossfade_secs",
     "locale",
+    "menubar_title", // Fork: menubar.rs
 ];
 
 /// Resolve the music video for `video_id` and hand back a `limusicvideo://` URL the player view
@@ -509,6 +510,10 @@ pub async fn set_setting(
     #[cfg(target_os = "linux")]
     if key == "ambient_light" {
         crate::set_webgl(&app, value == "true");
+    }
+    #[cfg(target_os = "macos")]
+    if key == crate::menubar::TITLE_KEY {
+        crate::menubar::apply_title(&app); // Fork
     }
     // Presence connects/clears the moment it's toggled — the user shouldn't have to skip a track
     // to see it take effect.

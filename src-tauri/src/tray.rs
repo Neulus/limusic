@@ -245,7 +245,7 @@ mod imp {
     use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
     use tauri::{AppHandle, Manager, Wry};
 
-    use super::{handle_menu, show_main};
+    use super::handle_menu;
 
     /// Managed handle to the live-label item so the mpv event pump can flip "Play"/"Pause".
     struct TrayState {
@@ -281,19 +281,16 @@ mod imp {
             .tooltip("Limusic")
             .on_menu_event(|app, event| handle_menu(app, event.id.as_ref()))
             .on_tray_icon_event(|tray, event| {
+                // Fork: the menu bar player (menubar.rs), which has its own way to the app.
                 #[cfg(target_os = "macos")]
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: tauri::tray::MouseButtonState::Up,
-                    ..
-                } = event
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state, .. } = event
                 {
-                    show_main(tray.app_handle());
+                    crate::menubar::on_click(tray, button_state);
                 }
 
                 #[cfg(not(target_os = "macos"))]
                 if let TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } = event {
-                    show_main(tray.app_handle());
+                    super::show_main(tray.app_handle());
                 }
             });
         if let Some(icon) = crate::appicon::current(app) {
@@ -304,6 +301,7 @@ mod imp {
         {
             let _ = tray.set_tooltip(Some("Limusic"));
             patch_macos_tray();
+            crate::menubar::init(&tray); // Fork
         }
         #[cfg(not(target_os = "macos"))]
         let _ = tray;
@@ -320,6 +318,13 @@ mod imp {
 
     pub fn set_icon(app: &AppHandle, icon: &tauri::image::Image<'_>) {
         if let Some(tray) = app.tray_by_id("main") {
+            // Fork: monochrome unless the user picked an icon.
+            #[cfg(target_os = "macos")]
+            {
+                let _ = icon;
+                crate::menubar::set_icon(&tray);
+            }
+            #[cfg(not(target_os = "macos"))]
             let _ = tray.set_icon(Some(sized(icon)));
         }
     }

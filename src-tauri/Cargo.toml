@@ -94,6 +94,34 @@ tauri = { version = "2", features = ["test"] }
 # mac-notification-sys and tao already pull in.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# Fork: the menu bar player's panel and Liquid Glass (menubar.rs). Same version tao, wry and
+# tray-icon already pull in, and it has to stay tray-icon's: they hand each other the status item.
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSAnimation",
+  "NSAppearance",
+  "NSButton",
+  "NSColor",
+  "NSControl",
+  "NSGlassEffectView",
+  "NSGraphics",
+  "NSPanel",
+  "NSResponder",
+  "NSScreen",
+  "NSStatusBarButton",
+  "NSStatusItem",
+  "NSView",
+  "NSVisualEffectView",
+  "NSWindow",
+  "objc2-core-foundation",
+  "objc2-quartz-core",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+  "std",
+  "CALayer",
+  "objc2-core-foundation",
+] }
 
 # Taskbar thumbnail toolbar (#47), and holding off sleep while playing (inhibit_windows.rs, #788).
 # Same `windows` version tauri-runtime-wry already pulls in, so `Window::hwnd()` hands us a

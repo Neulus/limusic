@@ -7,6 +7,11 @@
 		"loading": "불러오는 중…",
 		"reset": "초기화"
 	},
+	"menubar": {
+		"open_app": "Limusic 열기",
+		"title": "메뉴 막대에 곡 표시",
+		"title_hint": "메뉴 막대 아이콘 옆에 현재 곡을 표시합니다."
+	},
 	"ai": {
 		"tab": "AI 번역",
 		"tab_hint": "AI 계정 또는 API 키로 가사를 번역합니다.",
