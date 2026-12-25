@@ -10,6 +10,7 @@ export { default as DownloadsLibrary } from './DownloadsLibrary.svelte';
 export { default as DownloadTrackMenuItems } from './DownloadTrackMenuItems.svelte';
 export { default as DownloadBadge } from './DownloadBadge.svelte';
 export { default as DownloadSidebarPill } from './DownloadSidebarPill.svelte';
+export { default as MenuBarPlayer } from './MenuBarPlayer.svelte';
 export {
 	initDownloads,
 	downloadSong,

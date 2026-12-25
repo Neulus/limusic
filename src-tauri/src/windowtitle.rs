@@ -20,8 +20,11 @@ fn title(item: Option<&SongItem>) -> String {
 }
 
 pub fn apply(app: &AppHandle, item: Option<&SongItem>) {
+    let title = title(item);
+    #[cfg(target_os = "macos")]
+    crate::menubar::set_track(app, item.map(|_| title.as_str())); // Fork
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_title(&title(item));
+        let _ = w.set_title(&title);
     }
 }
 
