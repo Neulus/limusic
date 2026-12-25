@@ -641,9 +641,10 @@ export const checkBetaUpdate = () =>
 	invoke<ConstructorParameters<typeof import('@tauri-apps/plugin-updater').Update>[0] | null>(
 		'check_beta_update'
 	);
-/** The new Limusic's beta for this system (native.rs, D119): `null` when its channel has none.
- *  `canSwitch` false (a package or dev build): offer `url`, the installer, as a download. */
-export type NativeOffer = { version: string; url: string; canSwitch: boolean };
+/** The new Limusic for this system (native.rs, D119): `null` when its channel has none.
+ *  `canSwitch` false (a package or dev build): offer `url`, the installer, as a download.
+ *  `due`: the quiet update check may offer it here (the rollout has reached this install). */
+export type NativeOffer = { version: string; url: string; canSwitch: boolean; due: boolean };
 export const nativeOffer = () => invoke<NativeOffer | null>('native_offer');
 /** Install the new Limusic in this app's place and start it; this app quits on success. Rejects
  *  with `{ selfCheck, detail }`: `selfCheck` when the download does not run here, nothing replaced. */
@@ -1689,6 +1690,9 @@ export const lyricDraftWrite = (videoId: string, json: string | null) =>
 	});
 /** Every stored draft as `[videoId, json]`, unchecked. */
 export const lyricDrafts = () => draftCall(() => invoke<[string, string][]>('lyric_drafts'));
+/** The move alone, at startup and before Try the new Limusic: after the switch this app may never
+ *  show its window again, and the native app cannot read localStorage. */
+export const moveLyricDrafts = () => draftCall(async () => {});
 /** One linked account on the lyrics team page (admins only). */
 export interface LimusicMember {
 	handle: string;
