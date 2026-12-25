@@ -3645,6 +3645,9 @@ dependencies = [
  "notify",
  "notify-rust",
  "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-quartz-core",
  "player",
  "rand 0.8.6",
  "regex",
@@ -4562,6 +4565,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "objc2-quartz-core",
 ]
 
 [[package]]

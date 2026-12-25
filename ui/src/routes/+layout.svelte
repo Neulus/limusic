@@ -68,7 +68,7 @@
 	import { initZoom } from '$lib/zoom.svelte';
 	import { initShortcuts } from '$lib/shortcuts';
 	import { initErrorLog } from '$lib/errlog';
-	import { initDownloads } from '$lib/fork'; // Fork: song downloads listener
+	import { initDownloads, MenuBarPlayer } from '$lib/fork'; // Fork: song downloads listener, menu bar player
 	import {
 		updateState,
 		availableMessage,
@@ -207,6 +207,8 @@
 	// what tells the two apart: `mini` gets the widget instead of the app chrome, and none of the
 	// routes below it are ever rendered. Constant for the window's lifetime.
 	const isMini = browser && getCurrentWindow().label === 'mini';
+	// Fork: the menu bar player (Rust `menubar.rs`), a third window on the same terms.
+	const isMenuBar = browser && getCurrentWindow().label === 'menubar';
 
 	// Apply the saved accent color before the first paint (ssr=false → nothing renders until now).
 	if (browser) initTheme();
@@ -218,7 +220,7 @@
 	onMount(() => {
 		// Before the mini-window bail-out: both windows run this SPA and both can throw.
 		initErrorLog();
-		if (isMini) {
+		if (isMini || isMenuBar) {
 			// The widget gets the transport keys too. No zoom: it is a fixed-size card.
 			const teardownMiniApp = initApp(true);
 			const teardownMiniKeys = initShortcuts(true);
@@ -315,6 +317,8 @@
      and no toasts (a banner would cover most of a 560x180 widget). -->
 {#if isMini}
 	<MiniPlayer />
+{:else if isMenuBar}
+	<MenuBarPlayer />
 {:else}
 	<!-- The window itself is transparent; this root paints the background and, when not maximized,
 	     rounds the corners (the compositor can't round an undecorated window for us on Linux).

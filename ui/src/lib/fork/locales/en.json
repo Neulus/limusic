@@ -7,6 +7,11 @@
 		"loading": "Loading…",
 		"reset": "Reset"
 	},
+	"menubar": {
+		"open_app": "Open Limusic",
+		"title": "Song in the menu bar",
+		"title_hint": "Show the current song next to the menu bar icon."
+	},
 	"ai": {
 		"tab": "AI translation",
 		"tab_hint": "Translate lyrics with your AI account or API key.",

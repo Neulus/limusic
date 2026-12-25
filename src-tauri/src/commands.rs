@@ -448,6 +448,10 @@ pub async fn set_setting(
     if key == "ambient_light" {
         crate::set_webgl(&app, value == "true");
     }
+    #[cfg(target_os = "macos")]
+    if key == crate::menubar::TITLE_KEY {
+        crate::menubar::apply_title(&app); // Fork
+    }
     // Presence connects/clears the moment it's toggled — the user shouldn't have to skip a track
     // to see it take effect.
     if key == "discord_rpc" {
