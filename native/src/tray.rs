@@ -256,12 +256,6 @@ mod imp {
     }
 
     // Fork
-    #[cfg(windows)]
-    fn template() -> Result<Option<Icon>, String> {
-        Ok(None)
-    }
-
-    // Fork
     #[cfg(target_os = "macos")]
     fn template() -> Result<Option<Icon>, String> {
         const PNG: &[u8] = include_bytes!("../../assets/icons/menubar.png");
@@ -358,6 +352,9 @@ mod imp {
             .with_menu_on_left_click(false)
             .with_tooltip(crate::APP_NAME);
         // Fork
+        #[cfg(windows)]
+        let tray = tray.with_icon(icon()?);
+        #[cfg(target_os = "macos")]
         let tray = match template()? {
             Some(template) => tray.with_icon_templated(template),
             None => tray.with_icon(icon()?),
@@ -403,7 +400,11 @@ mod imp {
     pub fn redraw() {
         LIVE.with_borrow(|live| {
             let Some(live) = live else { return };
+            #[cfg(windows)]
+            let set =
+                icon().and_then(|icon| live.tray.set_icon(Some(icon)).map_err(|e| e.to_string()));
             // Fork
+            #[cfg(target_os = "macos")]
             let set = template().and_then(|template| {
                 match template {
                     Some(template) => live.tray.set_icon_templated(Some(template)),
