@@ -1,6 +1,6 @@
 /**
- * Compiles the sidecar into a standalone executable named for Tauri's
- * `externalBin`: `src-tauri/binaries/limusic-ai-<rust-triple>[.exe]`.
+ * Compiles the sidecar into a standalone executable named for its
+ * target: `sidecar/dist/limusic-ai-<rust-triple>[.exe]`.
  *
  *   bun run build                                   # host triple from `rustc -vV`
  *   bun run build -- --target x86_64-pc-windows-msvc
@@ -45,7 +45,7 @@ const bunTarget =
   BUN_TARGETS[triple] ?? fail(`unsupported target ${triple}; supported: ${Object.keys(BUN_TARGETS).join(", ")}`);
 
 const root = join(import.meta.dir, "..");
-const binDir = join(root, "..", "src-tauri", "binaries");
+const binDir = join(root, "dist");
 const outfile = join(binDir, `limusic-ai-${triple}${triple.includes("windows") ? ".exe" : ""}`);
 mkdirSync(binDir, { recursive: true });
 

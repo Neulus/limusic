@@ -19,6 +19,7 @@ use limusic_core::state::AppState;
 use super::nav::Page;
 use super::{bar, engine, motion, rating, widgets::icon, Shell};
 use crate::i18n::{t, tf};
+use crate::model::Playback;
 use crate::theme;
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -141,6 +142,9 @@ fn shortcut(k: &Keystroke, typing: bool, owned: bool, playing: bool) -> Option<S
 /// is dropped (a new main window has its own shell).
 pub(super) fn init(shell: WeakEntity<Shell>, cx: &mut App) -> gpui::Subscription {
     cx.intercept_keystrokes(move |ev, window, cx| {
+        if super::fork::menubar::is(window, cx) {
+            return; // Fork: it has its own
+        }
         let Some(shell) = shell.upgrade() else { return };
         // Settings › Hotkeys is recording a combination: every key is for it.
         let hk = super::hotkeys::entity(cx);
@@ -186,8 +190,7 @@ pub(super) fn init(shell: WeakEntity<Shell>, cx: &mut App) -> gpui::Subscription
         }
         let Some(s) = shortcut(&ev.keystroke, typing, owned, playing) else { return };
         // The mini player keeps the transport keys; what changes the main window is not its own.
-        // Fork: nor the menu bar player's.
-        if (super::mini::is(window, cx) || super::fork::menubar::is(window, cx))
+        if super::mini::is(window, cx)
             && matches!(
                 s,
                 Shortcut::Refresh
@@ -250,26 +253,53 @@ pub(super) fn in_app(combo: &str) -> Option<String> {
     Some(t(key))
 }
 
-fn run(shell: &mut Shell, s: Shortcut, window: &mut Window, cx: &mut gpui::Context<Shell>) {
+// Fork
+fn transport(s: Shortcut, st: &Arc<AppState>, playback: &Entity<Playback>, cx: &mut App) -> bool {
     use Shortcut::*;
-    let st = shell.state.clone();
     match s {
-        PlayPause => engine(&st, |st| Box::pin(async move { st.resume_or_toggle().await })),
-        Next => engine(&st, |st| Box::pin(async move { st.next_in_queue().await })),
-        Prev => engine(&st, |st| Box::pin(async move { st.prev_in_queue().await })),
-        Shuffle => engine(&st, |st| Box::pin(async move { st.toggle_shuffle().await })),
-        Repeat => engine(&st, |st| Box::pin(async move { st.cycle_repeat().await })),
-        Seek(by) => seek(&st, &shell.models.playback, by, cx),
+        PlayPause => engine(st, |st| Box::pin(async move { st.resume_or_toggle().await })),
+        Next => engine(st, |st| Box::pin(async move { st.next_in_queue().await })),
+        Prev => engine(st, |st| Box::pin(async move { st.prev_in_queue().await })),
+        Shuffle => engine(st, |st| Box::pin(async move { st.toggle_shuffle().await })),
+        Repeat => engine(st, |st| Box::pin(async move { st.cycle_repeat().await })),
+        Seek(by) => seek(st, playback, by, cx),
         Volume(by) => {
+            let st = st.clone();
             rt::spawn_blocking(move || st.change_volume(|v| v + by));
         }
-        Mute => bar::toggle_mute(&st),
+        Mute => bar::toggle_mute(st),
         Like => {
-            let now = shell.models.playback.read(cx).now.clone();
+            let now = playback.read(cx).now.clone();
             // A file on this machine has no YouTube identity to rate, as in the bar (#621).
             if let Some(song) = now.filter(|s| !limusic_core::local::is_local_song(&s.video_id)) {
                 rating::toggle_like(&song, cx);
             }
+        }
+        Quit => cx.quit(),
+        PlayerView | Refresh | List | Palette | Sidebar | FindLibrary | Zoom(_) | ZoomReset
+        | Page(_) => return false,
+    }
+    true
+}
+
+// Fork
+#[cfg(target_os = "macos")]
+pub(super) fn press_transport(
+    keystroke: &Keystroke,
+    st: &Arc<AppState>,
+    playback: &Entity<Playback>,
+    cx: &mut App,
+) -> bool {
+    let playing = playback.read(cx).now.is_some();
+    shortcut(keystroke, false, false, playing).is_some_and(|s| transport(s, st, playback, cx))
+}
+
+fn run(shell: &mut Shell, s: Shortcut, window: &mut Window, cx: &mut gpui::Context<Shell>) {
+    use Shortcut::*;
+    let st = shell.state.clone();
+    match s {
+        PlayPause | Next | Prev | Shuffle | Repeat | Seek(_) | Volume(_) | Mute | Like | Quit => {
+            transport(s, &st, &shell.models.playback, cx); // Fork
         }
         PlayerView => shell.panels.update(cx, |p, cx| {
             p.set_player(!p.player);
@@ -282,7 +312,6 @@ fn run(shell: &mut Shell, s: Shortcut, window: &mut Window, cx: &mut gpui::Conte
         FindLibrary => shell.sidebar.update(cx, |s, cx| s.open_find(window, cx)),
         Zoom(by) => super::zoom::step(by, window, cx),
         ZoomReset => super::zoom::reset(window, cx),
-        Quit => cx.quit(),
         Page(pages) => {
             let p = shell.panels.read(cx);
             // The page only, and never under a drag: its ghost follows the scroll's position.

@@ -2,71 +2,80 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
-    FontWeight, Global, Hsla, KeyDownEvent, MouseButton, Pixels, ScrollEvent, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    div, prelude::*, px, AnyElement, AnyView, App, Bounds, ClickEvent, Context, Div, Entity,
+    FocusHandle, FontWeight, Global, Hsla, Pixels, ScrollEvent, Stateful, StyleRefinement,
+    Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions,
 };
 use gpui_base::ElementExt as _;
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::slider::{SliderEvent, SliderState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::ActiveTheme as _;
 use innertube::{Rating, SongItem};
 use limusic_core::rt;
 use limusic_core::state::AppState;
 use tray_icon::MouseButtonState;
 
-use super::glass;
+use super::{glass, MENUBAR_TITLE_KEY};
 use crate::i18n::{ft, t};
-use crate::model::{Playback, Tick};
+use crate::model::Tick;
 use crate::theme;
 use crate::tray;
 use crate::ui::nav::Ui;
+use crate::ui::wave::{self, Wave};
 use crate::ui::widgets::{self, Scroll};
-use crate::ui::{bar, engine, episode, motion, nav, rating, show_main, Main, Models};
+use crate::ui::{bar, engine, episode, keys, mini, motion, nav, rating, show_main, Main, Models};
 
-mod panel;
+mod card_window;
 
-use panel::Panel;
+use card_window::{Anchor, CardWindow};
 
-pub const TITLE_KEY: &str = "menubar_title";
 const TITLE_CHARS: usize = 32;
 const WIDTH: f32 = 340.;
 const COLLAPSED_HEIGHT: f32 = 156.;
 const UPCOMING_ROWS: usize = 25;
 const REOPEN_GUARD: Duration = Duration::from_millis(150);
 
-#[derive(Clone, Copy, Default)]
-enum Presence {
-    #[default]
-    Unopened,
+#[derive(Clone, Copy)]
+enum Popover {
     Open(WindowHandle<MenuBarPlayer>),
-    Closed(Instant),
+    Closed { since: Option<Instant> },
 }
 
-impl Global for Presence {}
-
-pub fn is(window: &Window, cx: &App) -> bool {
-    match cx.try_global::<Presence>() {
-        Some(Presence::Open(player)) => player.window_id() == window.window_handle().window_id(),
-        Some(Presence::Unopened | Presence::Closed(_)) | None => false,
+impl Default for Popover {
+    fn default() -> Self {
+        Popover::Closed { since: None }
     }
 }
 
-pub fn on_status_item(button: MouseButtonState, cx: &mut App) {
-    let presence = *cx.default_global::<Presence>();
-    match (button, presence) {
-        (MouseButtonState::Down, Presence::Open(player)) => {
+impl Global for Popover {}
+
+pub fn is(window: &Window, cx: &App) -> bool {
+    match cx.try_global::<Popover>() {
+        Some(Popover::Open(player)) => player.window_id() == window.window_handle().window_id(),
+        Some(Popover::Closed { .. }) | None => false,
+    }
+}
+
+pub fn on_status_item(state: MouseButtonState, cx: &mut App) {
+    let popover = *cx.default_global::<Popover>();
+    match (state, popover) {
+        (MouseButtonState::Down, Popover::Open(player)) => {
             let _ = player.update(cx, |_, window, cx| dismiss(window, cx));
         }
-        (MouseButtonState::Down, Presence::Closed(at)) if at.elapsed() < REOPEN_GUARD => {}
-        (MouseButtonState::Down, Presence::Unopened | Presence::Closed(_)) => open(cx),
-        (MouseButtonState::Up, Presence::Open(_)) => highlight(true),
-        (MouseButtonState::Up, Presence::Unopened | Presence::Closed(_)) => highlight(false),
+        (MouseButtonState::Down, Popover::Closed { since }) => {
+            if since.is_none_or(|since| since.elapsed() >= REOPEN_GUARD) {
+                open(cx);
+            }
+        }
+        (MouseButtonState::Up, Popover::Open(_)) => highlight(true),
+        (MouseButtonState::Up, Popover::Closed { .. }) => highlight(false),
     }
 }
 
 pub fn retitle(cx: &App) {
-    let shown = nav::state(cx).db.get_setting(TITLE_KEY).as_deref() == Some("true");
+    let shown = nav::state(cx).db.get_setting(MENUBAR_TITLE_KEY).as_deref() == Some("true");
     let playback = cx.global::<Ui>().playback.read(cx);
     let title = playback.now.as_ref().filter(|_| shown).map(menu_bar_title).unwrap_or_default();
     tray::set_title(&title);
@@ -87,13 +96,13 @@ fn menu_bar_title(song: &SongItem) -> String {
 }
 
 fn highlight(lit: bool) {
-    if let Some(item) = tray::status_item() {
-        panel::highlight(&item, lit);
+    if let Some(button) = tray::status_button() {
+        button.highlight(lit);
     }
 }
 
 fn open(cx: &mut App) {
-    let Some(item) = tray::status_item() else { return };
+    let Some(anchor) = tray::status_button().and_then(|button| Anchor::of(&button)) else { return };
     let models = cx.global::<Main>().models.clone();
     let opened = cx.open_window(window_options(), |window, cx| {
         cx.new(|cx| MenuBarPlayer::new(models, window, cx))
@@ -102,13 +111,13 @@ fn open(cx: &mut App) {
         Ok(player) => player,
         Err(e) => return tracing::error!("menu bar player: the window would not open: {e:#}"),
     };
-    cx.set_global(Presence::Open(player));
-    let dark = appearance(cx);
+    cx.set_global(Popover::Open(player));
+    let dark = forced_dark(cx);
     cx.spawn(async move |cx| {
-        let Ok(Some(panel)) = player.update(cx, |this, _, _| this.panel.clone()) else { return };
-        panel.dress(dark);
-        panel.hang_under(&item);
-        panel::highlight(&item, true);
+        let Ok(card) = player.update(cx, |this, _, _| this.card.clone()) else { return };
+        card.style(dark);
+        card.hang_under(anchor);
+        highlight(true);
         let _ = player.update(cx, |_, window, _| window.activate_window());
     })
     .detach();
@@ -116,13 +125,13 @@ fn open(cx: &mut App) {
 
 fn dismiss(window: &mut Window, cx: &mut App) {
     if is(window, cx) {
-        cx.set_global(Presence::Closed(Instant::now()));
+        cx.set_global(Popover::Closed { since: Some(Instant::now()) });
         highlight(false);
         window.remove_window();
     }
 }
 
-fn appearance(cx: &App) -> Option<bool> {
+fn forced_dark(cx: &App) -> Option<bool> {
     let db = &nav::state(cx).db;
     if db.get_setting(theme::THEME_KEY).as_deref() == Some("amoled") {
         return Some(true);
@@ -139,20 +148,9 @@ fn window_options() -> WindowOptions {
         show: false,
         kind: WindowKind::PopUp,
         is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        app_owns_titlebar_drag: true,
         window_background: WindowBackgroundAppearance::Transparent,
         inactive_frame_interval: None,
         ..Default::default()
-    }
-}
-
-fn played_fraction(playback: &Playback) -> f32 {
-    if playback.duration > 0. {
-        (playback.position / playback.duration).clamp(0., 1.) as f32
-    } else {
-        0.
     }
 }
 
@@ -160,13 +158,13 @@ fn played_fraction(playback: &Playback) -> f32 {
 struct GlassInk {
     text: Hsla,
     muted: Hsla,
-    plate: Hsla,
+    wash: Hsla,
 }
 
 impl GlassInk {
     fn new(cx: &App) -> Self {
         let text = cx.theme().foreground;
-        GlassInk { text, muted: text.opacity(0.68), plate: text.opacity(0.14) }
+        GlassInk { text, muted: text.opacity(0.68), wash: text.opacity(glass::INK_WASH) }
     }
 }
 
@@ -194,21 +192,30 @@ fn glass_button(
     emphasis: Emphasis,
     cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Button {
+) -> Stateful<Div> {
     let ink = GlassInk::new(cx);
-    let (color, plate) = match emphasis {
+    let (color, resting) = match emphasis {
         Emphasis::Muted => (ink.muted, None),
         Emphasis::Plain => (ink.text, None),
-        Emphasis::Selected => (ink.text, Some(ink.plate)),
+        Emphasis::Selected => (ink.text, Some(ink.wash)),
     };
     let variant = ButtonCustomVariant::new(cx)
         .color(cx.theme().transparent)
         .foreground(color)
-        .hover(ink.plate)
-        .active(ink.plate);
-    widgets::icon_button(id, icon, 16., label, color, cx, on_click)
+        .hover(ink.wash)
+        .active(ink.wash);
+    let button = widgets::icon_button(id, icon, 16., label.clone(), color, cx, on_click)
         .custom(variant)
-        .when_some(plate, |button, plate| button.bg(plate))
+        .when_some(resting, |button, wash| button.bg(wash));
+    labelled(id, label, button)
+}
+
+fn labelled(id: &'static str, label: String, button: Button) -> Stateful<Div> {
+    div()
+        .id(motion::key(id, "label"))
+        .flex_none()
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .child(button)
 }
 
 fn marquee(
@@ -239,10 +246,12 @@ fn marquee(
 pub struct MenuBarPlayer {
     state: Arc<AppState>,
     models: Models,
-    panel: Option<Panel>,
+    card: CardWindow,
     focus: FocusHandle,
+    _keys: Subscription,
     seek: Entity<SliderState>,
     seek_drag: Option<f32>,
+    seek_wave: Entity<Wave>,
     volume: Entity<SliderState>,
     volume_held: bool,
     volume_wheel: Pixels,
@@ -255,10 +264,14 @@ pub struct MenuBarPlayer {
 impl MenuBarPlayer {
     fn new(models: Models, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let playback = models.playback.read(cx);
-        let (played, volume) = (played_fraction(playback), playback.volume as f32);
+        let (played, volume) = (mini::fraction(playback), playback.volume as f32);
         let seek = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.001).default_value(played));
         let volume =
             cx.new(|_| SliderState::new().min(0.).max(100.).step(1.).default_value(volume));
+
+        let seek_wave = cx.new(|cx| {
+            Wave::new(models.playback.clone(), seek.clone(), wave::BAR, false, cx).on_glass()
+        });
 
         cx.observe_window_activation(window, |_, window, cx| {
             if !window.is_window_active() {
@@ -278,15 +291,30 @@ impl MenuBarPlayer {
         cx.subscribe(&seek, Self::on_seek).detach();
         cx.subscribe(&volume, Self::on_volume).detach();
 
+        let (st, playback) = (nav::state(cx), models.playback.clone());
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if !is(window, cx) {
+                return;
+            }
+            if event.keystroke.key == "escape" {
+                dismiss(window, cx);
+                cx.stop_propagation();
+            } else if keys::press_transport(&event.keystroke, &st, &playback, cx) {
+                cx.stop_propagation();
+            }
+        });
+
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         MenuBarPlayer {
             state: nav::state(cx),
             models,
-            panel: Panel::of(window),
+            card: CardWindow::of(window).expect("a GPUI window on macOS is an NSWindow"),
             focus,
+            _keys: keys,
             seek,
             seek_drag: None,
+            seek_wave,
             volume,
             volume_held: false,
             volume_wheel: px(0.),
@@ -299,7 +327,7 @@ impl MenuBarPlayer {
 
     fn follow_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let playback = self.models.playback.read(cx);
-        let (played, volume) = (played_fraction(playback), playback.volume as f32);
+        let (played, volume) = (mini::fraction(playback), playback.volume as f32);
         if self.seek_drag.is_none() {
             self.seek.update(cx, |slider, cx| slider.set_value(played, window, cx));
         }
@@ -346,21 +374,16 @@ impl MenuBarPlayer {
         cx.notify();
     }
 
-    fn fit_panel(&mut self, content_height: Pixels, cx: &mut Context<Self>) {
+    fn fit_window(&mut self, content_height: Pixels, cx: &mut Context<Self>) {
         if self.content_height == content_height {
             return;
         }
         self.content_height = content_height;
-        let (panel, animated) = (self.panel.clone(), !motion::still(cx));
-        cx.spawn(async move |_, _| {
-            if let Some(panel) = panel {
-                panel.set_height(content_height.into(), animated);
-            }
-        })
-        .detach();
+        let (card, animated) = (self.card.clone(), !motion::still(cx));
+        cx.spawn(async move |_, _| card.set_height(content_height.into(), animated)).detach();
     }
 
-    fn track(&self, now: Option<&SongItem>, window: &mut Window, cx: &App) -> Div {
+    fn song_row(&self, now: Option<&SongItem>, window: &mut Window, cx: &App) -> Div {
         let ink = GlassInk::new(cx);
         let key = motion::hash(now.map(|song| song.video_id.as_str()));
         let title = now.map_or_else(|| t("player.not_playing"), |song| song.title.clone());
@@ -410,6 +433,22 @@ impl MenuBarPlayer {
             Some(fraction) => f64::from(fraction) * duration,
             None => playback.position / playback.speed,
         };
+        let seek = if theme::extra(cx).material {
+            AnyView::from(self.seek_wave.clone())
+                .cached(StyleRefinement::default().flex_1().min_w_0().h(px(16.)))
+                .into_any_element()
+        } else {
+            widgets::plain_range(
+                "menubar-seek",
+                &self.seek,
+                playback.duration <= 0.,
+                self.seek_drag.is_some(),
+                true,
+                ink.text,
+                ink.wash,
+                cx,
+            )
+        };
         let clock = |secs: f64| div().min_w(px(24.)).child(widgets::clock(secs));
         div()
             .flex()
@@ -418,20 +457,11 @@ impl MenuBarPlayer {
             .text_size(px(10.))
             .text_color(ink.muted)
             .child(clock(position))
-            .child(widgets::range_in(
-                "menubar-seek",
-                &self.seek,
-                playback.duration <= 0.,
-                self.seek_drag.is_some(),
-                true,
-                ink.text,
-                ink.plate,
-                cx,
-            ))
+            .child(seek)
             .child(clock(duration).flex().justify_end())
     }
 
-    fn skip_button(&self, back: bool, cx: &App) -> Button {
+    fn skip_button(&self, back: bool, cx: &App) -> Stateful<Div> {
         let (by, icon, label) = episode::skip_now(back, cx);
         let playback = self.models.playback.clone();
         let id = if back { "menubar-skip-back" } else { "menubar-skip-forward" };
@@ -440,7 +470,7 @@ impl MenuBarPlayer {
         })
     }
 
-    fn shuffle_button(&self, cx: &App) -> Button {
+    fn shuffle_button(&self, cx: &App) -> Stateful<Div> {
         let queue = self.models.queue.read(cx);
         let (icon, label) = if queue.shuffle && queue.dynamic {
             ("DynamicShuffleIcon", "player.dynamic_shuffle")
@@ -458,7 +488,7 @@ impl MenuBarPlayer {
         )
     }
 
-    fn repeat_button(&self, cx: &App) -> Button {
+    fn repeat_button(&self, cx: &App) -> Stateful<Div> {
         let repeat = self.models.queue.read(cx).repeat.as_str();
         let (icon, next, label) = bar::repeat_step(repeat);
         let on = matches!(repeat, "all" | "one");
@@ -476,7 +506,11 @@ impl MenuBarPlayer {
             (self.shuffle_button(cx), self.repeat_button(cx))
         };
         let (previous, toggle, next) = (self.state.clone(), self.state.clone(), self.state.clone());
-        let icon = if playback.playing { "PauseIcon" } else { "PlayIcon" };
+        let (icon, label) = if playback.playing {
+            ("PauseIcon", "player.pause")
+        } else {
+            ("PlayIcon", "player.play")
+        };
         div()
             .mx(px(-4.))
             .flex()
@@ -493,7 +527,9 @@ impl MenuBarPlayer {
                     engine(&previous, |st| Box::pin(async move { st.prev_in_queue().await }))
                 },
             ))
-            .child(
+            .child(labelled(
+                "menubar-play",
+                t(label),
                 widgets::button("menubar-play")
                     .primary()
                     .size(px(36.))
@@ -504,7 +540,7 @@ impl MenuBarPlayer {
                     .child(
                         widgets::icon(icon).size(px(16.)).text_color(cx.theme().primary_foreground),
                     ),
-            )
+            ))
             .child(glass_button(
                 "menubar-next",
                 "NextIcon",
@@ -555,14 +591,14 @@ impl MenuBarPlayer {
                         cx.stop_propagation();
                         bar::wheel_volume(&mut this.volume_wheel, event, &this.state, window);
                     }))
-                    .child(widgets::range_in(
+                    .child(widgets::plain_range(
                         "menubar-volume",
                         &self.volume,
                         false,
                         self.volume_held,
                         true,
                         ink.text,
-                        ink.plate,
+                        ink.wash,
                         cx,
                     )),
             )
@@ -608,7 +644,7 @@ impl MenuBarPlayer {
             .flex_col()
             .gap_1()
             .border_t_1()
-            .border_color(ink.plate)
+            .border_color(ink.wash)
             .pt_2()
             .child(
                 div()
@@ -644,7 +680,7 @@ impl MenuBarPlayer {
                 .py(px(6.))
                 .rounded(theme::radius_lg())
                 .cursor_pointer()
-                .bg(ink.plate.opacity(hover.t))
+                .bg(ink.wash.opacity(hover.t))
                 .on_click(move |_, _, _| {
                     engine(&st, move |st| Box::pin(async move { st.play_index(index).await }))
                 })
@@ -679,9 +715,9 @@ impl Render for MenuBarPlayer {
         window.set_rem_size(cx.theme().font_size);
         let ink = GlassInk::new(cx);
         let now = self.models.playback.read(cx).now.clone();
-        let cover = match &now {
+        let cover = match now.as_ref().filter(|song| song.thumbnail.is_some()) {
             Some(song) => widgets::cover(song, 96., px(10.), 240, cx),
-            None => widgets::placeholder(px(96.), px(10.), cx).bg(ink.plate).into_any_element(),
+            None => widgets::placeholder(px(96.), px(10.), cx).bg(ink.wash).into_any_element(),
         };
         let controls = div()
             .flex_1()
@@ -689,7 +725,7 @@ impl Render for MenuBarPlayer {
             .flex()
             .flex_col()
             .justify_between()
-            .child(self.track(now.as_ref(), window, cx))
+            .child(self.song_row(now.as_ref(), window, cx))
             .child(self.seek_row(cx))
             .child(self.transport(cx));
         let player = cx.entity().downgrade();
@@ -704,16 +740,10 @@ impl Render for MenuBarPlayer {
             .child(self.volume_row(cx))
             .when(self.queue_open, |content| content.child(self.up_next(cx)))
             .on_prepaint(move |bounds, _, cx| {
-                let _ = player.update(cx, |this, cx| this.fit_panel(bounds.size.height, cx));
+                let _ = player.update(cx, |this, cx| this.fit_window(bounds.size.height, cx));
             });
         div()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    dismiss(window, cx);
-                }
-            }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .size_full()
             .flex()
             .flex_col()

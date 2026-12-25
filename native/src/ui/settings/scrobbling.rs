@@ -515,7 +515,8 @@ impl Settings {
         let fill = if pb.duration > 0. { (pb.position / pb.duration * 320.) as i64 } else { -1 };
         let mut h = DefaultHasher::new();
         let id = pb.now.as_ref().map(|s| s.video_id.as_str());
-        (id, pb.duration as i64, fill, at.is_some_and(|at| pb.position >= at)).hash(&mut h);
+        (id, pb.duration as i64, fill, at.is_some_and(|at| self.state.lastfm.heard() >= at))
+            .hash(&mut h);
         h.finish()
     }
 
@@ -708,7 +709,7 @@ impl Settings {
             .flex()
             .items_center()
             .gap_3()
-            .child(widgets::range(id, state, false, true, cx))
+            .child(widgets::slider(id, state, false, true, cx))
             .child(
                 div()
                     .w(px(40.))
@@ -1535,7 +1536,7 @@ impl Settings {
         } else {
             match at {
                 None => (duration > 0.).then(|| t("settings.scrobbling.status_short")),
-                Some(at) if position >= at => {
+                Some(at) if self.state.lastfm.heard() >= at => {
                     Some(tf("settings.scrobbling.status_done", &[("time", &clock(at))]))
                 }
                 Some(at) => Some(tf("settings.scrobbling.status_at", &[("time", &clock(at))])),
@@ -1774,8 +1775,7 @@ mod tests {
 
     #[test]
     fn presets_compile_and_name_a_label() {
-        let en: Value =
-            serde_json::from_str(include_str!("../../../../ui/src/lib/locales/en.json")).unwrap();
+        let en: Value = serde_json::from_str(include_str!("../../../../locales/en.json")).unwrap();
         for (id, field, find, replace) in PRESETS {
             assert!(FIELDS.contains(field), "{id}: {field}");
             let rule = json!({ "field": field, "find": find, "replace": replace });

@@ -372,9 +372,7 @@ impl Align {
             self.live.lock().unwrap().runtime_downloading = !super::runtime::present();
             self.emit_status();
             let sink = self.progress_sink("runtime");
-            let r = super::runtime::ensure(&self.state.app, &self.download_cancel, &mut |d, t| {
-                sink(d, t)
-            });
+            let r = super::runtime::ensure(&self.download_cancel, &mut |d, t| sink(d, t));
             let mut live = self.live.lock().unwrap();
             live.runtime_downloading = false;
             live.runtime_error = r.as_ref().err().cloned();

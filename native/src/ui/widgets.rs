@@ -6,14 +6,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::motion;
 use crate::theme;
 use gpui::{
     canvas, div, img, prelude::*, px, relative, svg, AnyElement, App, Asset, Bounds, ClickEvent,
     Corners, Div, Entity, Font, FontFeatures, FontStyle, FontWeight, Hsla, ImageCacheError,
     ImageSource, MouseButton, ObjectFit, Pixels, RenderImage, SharedString, TextRun, Window,
 };
-use gpui_base::{Slider, SliderIndicator, SliderThumb, SliderTrack};
+use gpui_base::{SelectableText, Slider, SliderIndicator, SliderThumb, SliderTrack, TextSelection};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_component::menu::{ContextMenu, ContextMenuExt as _};
 use gpui_component::slider::SliderState;
 use gpui_component::tab::Tab;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _};
@@ -94,10 +96,41 @@ pub(super) fn clock(secs: f64) -> String {
     }
 }
 
+/// Text the listener can mark and copy (D154), in the style around it: a drag, a double click, then
+/// Ctrl+C or the right-click's Copy, which takes all of it when nothing is marked. In a link, put
+/// `.cursor_pointer()` on it and leave the click alone when it was a [`dragged`].
+pub(super) fn selectable(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<SharedString>,
+) -> ContextMenu<gpui::Stateful<Div>> {
+    let text = text.into();
+    copyable(id, text.clone(), SelectableText::new("text", text))
+}
+
+/// `inner`, a [`SelectableText`] over `text`, under the I-beam and its right-click's Copy.
+pub(super) fn copyable(
+    id: impl Into<gpui::ElementId>,
+    text: SharedString,
+    inner: SelectableText,
+) -> ContextMenu<gpui::Stateful<Div>> {
+    div().id(id).min_w_0().cursor_text().child(inner).context_menu(move |menu, window, cx| {
+        // Read now: the click on the entry lets go of the selection.
+        let marked = TextSelection::selected_text(window, cx).trim().to_owned();
+        let copy = if marked.is_empty() { text.to_string() } else { marked };
+        menu.item(super::share::copy_text_item(t("settings.about.copy"), copy))
+    })
+}
+
+/// Whether a click was a drag over a link's words, to mark them, and must not follow it.
+pub(super) fn dragged(ev: &ClickEvent) -> bool {
+    matches!(ev, ClickEvent::Mouse(m) if (m.up.position - m.down.position).magnitude() > 3.)
+}
+
 /// The artist line (`ArtistLine.svelte`): each artist with a channel links to its page (lit and
 /// underlined under the pointer), the rest is plain text; with no linked runs, `song.artists`. A
 /// line too long for its box is cut at the end. `fade`: the line's colour, from which a link
-/// fades to the foreground under the pointer, not underlined (the player bar, D72).
+/// fades to the foreground under the pointer, not underlined (the player bar, D72). Without one
+/// the names can be marked and copied; the bar's cannot, its line scrolls and its menu copies.
 pub(super) fn artist_line(id: &'static str, song: &SongItem, fade: Option<Hsla>, cx: &App) -> Div {
     div()
         .min_w_0()
@@ -121,19 +154,29 @@ pub(super) fn artist_copy(
     if !live {
         return line.child(song.artists.clone());
     }
+    let words = |i: usize, link: bool, text: String| match fade {
+        Some(_) => text.into_any_element(),
+        None => selectable((id, i), text).when(link, |d| d.cursor_pointer()).into_any_element(),
+    };
     if !runs.iter().any(|r| r.id.is_some()) {
-        return line.child(div().min_w_0().truncate().child(song.artists.clone()));
+        return line.child(div().min_w_0().truncate().child(words(0, false, song.artists.clone())));
     }
     let fg = cx.theme().foreground;
     line.children(runs.iter().enumerate().map(|(i, r)| {
-        let d = div().id((id, i)).child(r.text.clone());
+        let link = r.id.is_some();
+        let d = div().id((id, i)).child(words(i, link, r.text.clone()));
         let d = if i + 1 == runs.len() { d.min_w_0().truncate() } else { d.flex_none() };
         let Some(artist) = r.id.clone() else { return d.into_any_element() };
         let d = d
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, _, cx| {
+            .when(fade.is_some(), |d| {
+                d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .on_click(move |ev, _, cx| {
                 cx.stop_propagation();
+                if dragged(ev) {
+                    return;
+                }
                 super::nav::go(super::nav::Page::Artist(artist.clone()), cx)
             });
         match fade {
@@ -144,6 +187,23 @@ pub(super) fn artist_copy(
             None => d.hover(move |s| s.text_color(fg).underline()).into_any_element(),
         }
     }))
+}
+
+/// The album beside the artist line (the player view, theater), a link where it has a page.
+pub(super) fn album_link(
+    id: &'static str,
+    album: String,
+    album_id: Option<String>,
+    fg: Hsla,
+) -> gpui::Stateful<Div> {
+    let words = selectable("words", album).when(album_id.is_some(), |d| d.cursor_pointer());
+    div().id(id).min_w_0().truncate().child(words).when_some(album_id, |d, id| {
+        d.hover(move |s| s.text_color(fg).underline()).on_click(move |ev, _, cx| {
+            if !dragged(ev) {
+                super::nav::go(super::nav::Page::Album(id.clone()), cx)
+            }
+        })
+    })
 }
 
 /// Blank space between a scrolling line and the copy chasing it, in px (`Marquee.svelte`'s GAP).
@@ -295,23 +355,33 @@ impl Scroll {
         if cached.0 == key && cached.1 > 0. {
             return cached.1;
         }
-        let line = text.replace('\n', " ");
-        let run = TextRun {
-            len: line.len(),
-            font: Font {
-                family,
-                weight,
-                style: FontStyle::Normal,
-                features: FontFeatures::default(),
-                fallbacks: None,
-            },
-            ..Default::default()
-        };
-        let width = window.text_system().shape_line(line.into(), px(size), &[run], None).width();
-        let width = f32::from(width);
+        let width = text_width(text, size, weight, window, cx);
         *self.shaped.borrow_mut() = (key, width);
         width
     }
+}
+
+/// How wide `text` is on one line, in px, in the app's font.
+pub(super) fn text_width(
+    text: &str,
+    size: f32,
+    weight: FontWeight,
+    window: &Window,
+    cx: &App,
+) -> f32 {
+    let line = text.replace('\n', " ");
+    let run = TextRun {
+        len: line.len(),
+        font: Font {
+            family: cx.theme().font_family.clone(),
+            weight,
+            style: FontStyle::Normal,
+            features: FontFeatures::default(),
+            fallbacks: None,
+        },
+        ..Default::default()
+    };
+    f32::from(window.text_system().shape_line(line.into(), px(size), &[run], None).width())
 }
 
 /// The app's logo on a muted square, where a song has no art (`LogoMark` in the web UI).
@@ -344,10 +414,21 @@ pub(super) fn cover_src(song: &SongItem, want: u32) -> Option<ImageSource> {
     }
 }
 
+/// The same, decoded no bigger than a box `w` by `h` needs (`covers::net_at`).
+pub(super) fn cover_for(song: &SongItem, want: u32, w: f32, h: f32) -> Option<ImageSource> {
+    match song.thumbnail.as_deref() {
+        Some(url) if url.starts_with("http") => Some(super::covers::net_at(thumb(url, want), w, h)),
+        Some(path) if Path::new(path).is_absolute() => {
+            Some(super::covers::disk_at(Arc::from(Path::new(path)), w.max(h), want))
+        }
+        _ => None,
+    }
+}
+
 /// The cover of a song at `side`, asked for at `want` px, or the placeholder.
 pub(super) fn cover(song: &SongItem, side: f32, radius: Pixels, want: u32, cx: &App) -> AnyElement {
     let (bg, fg) = (cx.theme().muted, cx.theme().muted_foreground);
-    let Some(src) = cover_src(song, want) else {
+    let Some(src) = cover_for(song, want, side, side) else {
         return placeholder(px(side), radius, cx).into_any_element();
     };
     // A download that fails (Google's CDN resets the odd one) shows the placeholder, not a hole.
@@ -428,6 +509,7 @@ pub(super) fn error_state(
     retry: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Div {
     let theme = cx.theme();
+    let id = id.into();
     let offline = super::toast::is_unreachable(msg);
     let (title, body) = if offline {
         (t("errors.offline_title"), t("errors.offline_body"))
@@ -454,8 +536,13 @@ pub(super) fn error_state(
                 .items_start()
                 .gap_1()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                // What went wrong can be copied into a report.
                 .child(
-                    div().max_w(px(448.)).text_sm().text_color(theme.muted_foreground).child(body),
+                    div()
+                        .max_w(px(448.))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(selectable((id.clone(), "text"), body)),
                 )
                 .child(
                     button(id)
@@ -547,7 +634,8 @@ pub(super) fn dialog_footer_icon(
 /// arrow back with `.when(off, |b| b.cursor_default())`. Its corners are the web button's
 /// `rounded-4xl`: a pill at the default roundness, following the setting; a caller can override.
 pub(super) fn button(id: impl Into<gpui::ElementId>) -> Button {
-    Button::new(id).cursor_pointer().rounded(theme::radius_4xl())
+    // Material You's `[data-slot='button']`: 20px corners that squeeze to 10 while pressed (D130).
+    Button::new(id).cursor_pointer().rounded(theme::radius_4xl()).squeeze(Some((px(20.), px(10.))))
 }
 
 /// A filter chip (`chipClass` on Home and Search): tinted at rest, the primary when on.
@@ -628,23 +716,86 @@ pub(super) fn icon_button(
 
 /// The app's range input (`input.range` in layout.css): a 4px track filled with the primary color
 /// up to the value, a 12px thumb that shows on hover and while `held`. Holds its presses, like a
-/// button.
+/// button. Material You's (D130): a 6px track in primary and secondary, its thumb a 4x18 pill ringed
+/// in the card's colour, always there, growing under the pointer and while held.
 pub(super) fn range(
     id: &'static str,
     state: &Entity<SliderState>,
     disabled: bool,
     held: bool,
     cx: &App,
-) -> Div {
-    let theme = cx.theme();
-    range_in(id, state, disabled, held, true, theme.primary, theme.muted, cx)
+) -> AnyElement {
+    range_in(id, state, disabled, held, true, None, cx)
 }
 
-/// [`range`] with its own track colours: over a picture (`.range.on-art`), the rest of the track is
-/// white at 35%. Without `thumb` there is none to place, so a value that moves on its own (the seek
-/// on its clock) changes no layout, only the fill's paint.
-#[allow(clippy::too_many_arguments)]
+/// [`range`] over a picture with `art` (`.range.on-art`), the colour it fills with there: the rest of
+/// the track is white at 35%.
+/// Without `thumb` there is none to place, so a value that moves on its own (the seek on its clock)
+/// changes no layout, only the fill's paint.
 pub(super) fn range_in(
+    id: &'static str,
+    state: &Entity<SliderState>,
+    disabled: bool,
+    held: bool,
+    thumb: bool,
+    art: Option<Hsla>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let material = theme::extra(cx).material;
+    let fill = art.unwrap_or(theme.primary);
+    let rest = if art.is_some() {
+        gpui::white().opacity(0.35)
+    } else if material {
+        theme.secondary
+    } else {
+        theme.muted
+    };
+    if !material {
+        return plain_range(id, state, disabled, held, thumb, fill, rest, cx); // Fork
+    }
+    let pct = state.read(cx).percentage().end;
+    // Over a picture the track keeps its 4px (`:not(.on-art)`); the thumb is Material's.
+    let track = if art.is_some() { 4. } else { 6. };
+    let ring = Hsla { a: 1., ..theme::extra(cx).card };
+    let state = state.clone();
+    motion::hovered(id, move |hover, window, cx| {
+        let press = motion::follow(
+            motion::key(id, "press"),
+            held,
+            motion::HOVER,
+            motion::material_curve(),
+            false,
+            window,
+            cx,
+        );
+        let grow = hover.follow("grow", motion::HOVER, motion::material_curve(), false, window, cx);
+        // `scaleY(1.12)` under the pointer, `scaleX(1.35) scaleY(1.18)` held; the ring is a 2px
+        // `box-shadow` round it.
+        let (w, h) = (4. * (1. + 0.35 * press), 18. * (1. + 0.12 * grow.max(press) + 0.06 * press));
+        let knob = (!disabled && thumb).then(|| {
+            SliderThumb::new(&state)
+                .absolute()
+                .top(px((track - h) / 2. - 2.))
+                .left(relative(pct))
+                .ml(px(-w / 2. - 2.))
+                .w(px(w + 4.))
+                .h(px(h + 4.))
+                .rounded_full()
+                .border_2()
+                .border_color(ring)
+                .bg(fill)
+        });
+        hover
+            .track(body(id, &state, disabled, track, fill, rest, pct, knob).id(id))
+            .into_any_element()
+    })
+    .into_any_element()
+}
+
+// Fork
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plain_range(
     id: &'static str,
     state: &Entity<SliderState>,
     disabled: bool,
@@ -653,8 +804,68 @@ pub(super) fn range_in(
     fill: Hsla,
     rest: Hsla,
     cx: &App,
-) -> Div {
+) -> AnyElement {
     let pct = state.read(cx).percentage().end;
+    let knob = (!disabled && thumb).then(|| {
+        SliderThumb::new(state)
+            .absolute()
+            .top(px(-4.))
+            .left(relative(pct))
+            .ml(px(-6.))
+            .size(px(12.))
+            .rounded_full()
+            .bg(fill)
+            // Opacity, not `invisible()`: GPUI drops group hover while a drag is on, and a
+            // hidden element registers no listeners, so the thumb lost its own drag.
+            .opacity(if held { 1. } else { 0. })
+            .group_hover(id, |s| s.opacity(1.))
+    });
+    body(id, state, disabled, 4., fill, rest, pct, knob).into_any_element()
+}
+
+/// shadcn's `<Slider>` (Settings, the sound effects): [`range`], but Material You's (D130) is a
+/// 12px secondary track filled in primary, its thumb a 6x22 primary pill bordered in the card's
+/// colour.
+pub(super) fn slider(
+    id: &'static str,
+    state: &Entity<SliderState>,
+    disabled: bool,
+    held: bool,
+    cx: &App,
+) -> AnyElement {
+    if !theme::extra(cx).material {
+        return range(id, state, disabled, held, cx);
+    }
+    let theme = cx.theme();
+    let pct = state.read(cx).percentage().end;
+    let knob = (!disabled).then(|| {
+        SliderThumb::new(state)
+            .absolute()
+            .top(px(-5.))
+            .left(relative(pct))
+            .ml(px(-3.))
+            .w(px(6.))
+            .h(px(22.))
+            .rounded_full()
+            .border_2()
+            .border_color(Hsla { a: 1., ..theme::extra(cx).card })
+            .bg(theme.primary)
+    });
+    body(id, state, disabled, 12., theme.primary, theme.secondary, pct, knob).into_any_element()
+}
+
+/// A range's slider: the track at `track` px, filled to `pct`, and its thumb, if any.
+#[allow(clippy::too_many_arguments)]
+fn body(
+    id: &'static str,
+    state: &Entity<SliderState>,
+    disabled: bool,
+    track: f32,
+    fill: Hsla,
+    rest: Hsla,
+    pct: f32,
+    knob: Option<SliderThumb>,
+) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -679,7 +890,7 @@ pub(super) fn range_in(
                             SliderIndicator::new(state)
                                 .relative()
                                 .w_full()
-                                .h(px(4.))
+                                .h(px(track))
                                 .rounded_full()
                                 .bg(rest)
                                 .child(
@@ -715,23 +926,7 @@ pub(super) fn range_in(
                                     .left_0()
                                     .size_full(),
                                 )
-                                .when(!disabled && thumb, |d| {
-                                    d.child(
-                                        SliderThumb::new(state)
-                                            .absolute()
-                                            .top(px(-4.))
-                                            .left(relative(pct))
-                                            .ml(px(-6.))
-                                            .size(px(12.))
-                                            .rounded_full()
-                                            .bg(fill)
-                                            // Opacity, not `invisible()`: GPUI drops group hover
-                                            // while a drag is on, and a hidden element registers
-                                            // no listeners, so the thumb lost its own drag.
-                                            .opacity(if held { 1. } else { 0. })
-                                            .group_hover(id, |s| s.opacity(1.)),
-                                    )
-                                }),
+                                .children(knob),
                         ),
                 ),
         )

@@ -210,11 +210,18 @@ const TABLE: &[(Tab, Option<&str>, &[R])] = &[
         &[
             ("settings.themes.roundness", Some("settings.themes.roundness_hint"), None),
             ("settings.themes.zoom", Some("settings.themes.zoom_hint"), None),
+            ("settings.themes.app_icon", Some(super::appearance::APP_ICON_HINT), None),
             (
                 "settings.themes.blur_playlist_header",
                 Some("settings.themes.blur_playlist_header_hint"),
                 None,
             ),
+            (
+                "settings.themes.now_playing_pill",
+                Some("settings.themes.now_playing_pill_hint"),
+                None,
+            ),
+            ("settings.themes.sidebar", Some("settings.themes.sidebar_hint"), None),
             ("settings.themes.hide_liked", Some("settings.themes.hide_liked_hint"), None),
             ("settings.themes.hide_on_repeat", Some("settings.themes.hide_on_repeat_hint"), None),
         ],
@@ -274,6 +281,7 @@ const TABLE: &[(Tab, Option<&str>, &[R])] = &[
         Some("settings.sections.audio"),
         &[
             ("settings.playback.audio_quality", Some("settings.playback.audio_quality_hint"), None),
+            ("dialogs.equalizer.title", Some("settings.playback.equalizer_hint"), None),
             (
                 "settings.playback.normalize_volume",
                 Some("settings.playback.normalize_volume_hint"),
@@ -344,6 +352,7 @@ const TABLE: &[(Tab, Option<&str>, &[R])] = &[
         Tab::Playback,
         Some("settings.sections.lyrics"),
         &[
+            ("lyrics.display", Some("lyrics.display_hint"), None),
             (
                 "settings.playback.lyrics_sources",
                 Some("settings.playback.lyrics_sources_hint"),
@@ -598,7 +607,8 @@ fn matches(query: &str) -> Vec<Entry> {
             if !terms.iter().all(|w| hay.contains(w)) {
                 return None;
             }
-            let name = t(e.title).to_lowercase();
+            // Without the mark that keeps an Arabic title opening in Latin right to left.
+            let name = t(e.title).trim_start_matches('\u{200F}').to_lowercase();
             let rank = if name == q {
                 0
             } else if name.starts_with(&q) {
@@ -791,7 +801,7 @@ mod tests {
     #[test]
     fn every_key_is_in_en_json() {
         let en: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../ui/src/lib/locales/en.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../locales/en.json")).unwrap();
         let has =
             |k: &str| k.split('.').try_fold(&en, |v, p| v.get(p)).is_some_and(|v| v.is_string());
         for e in entries() {

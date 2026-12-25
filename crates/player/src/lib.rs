@@ -21,6 +21,9 @@ pub use frames::{VideoFrame, VideoFrames};
 mod decode;
 pub use decode::{decode_speech_wav, decode_to_wav};
 
+mod eq;
+pub use eq::{spectrum_hz, Band, BandKind, EqCurve, SPECTRUM_BANDS};
+
 mod starve;
 
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +37,8 @@ pub enum Error {
     NoPitchFilter,
     #[error("Reverb isn't available: {0}")]
     Reverb(String),
+    #[error("The equalizer isn't available: {0}")]
+    Equalizer(String),
     #[error("Invalid playback effect values")]
     InvalidParams,
 }
@@ -136,6 +141,10 @@ struct AudioFilters {
     speed: f64,
     semitones: i32,
     reverb: Reverb,
+    /// The equalizer's filters (`eq.rs`), whose values are not part of the chain's text.
+    eq: eq::Slots,
+    /// The spectrum's entry on each deck, for a sound of this many channels; 0 for none.
+    meter: [u8; 2],
 }
 
 /// Session reverb controls. Dry and wet are independent signal levels, not a crossfade.
@@ -197,6 +206,10 @@ const REVERB_PRESETS: [(&str, &[u8]); 6] = [
 /// one it always was (the lookahead goes into mpv's own playlist, gaplessly).
 struct Decks {
     af: Mutex<AudioFilters>,
+    /// Where the equalizer stands. Taken after `af` when both are.
+    eq: Mutex<eq::Eq>,
+    /// The spectrum is wanted ([`Player::set_spectrum`]).
+    metering: AtomicBool,
     /// Last committed tempo as f64 bits; the event pump must not wait on effect updates.
     speed_bits: AtomicU64,
     a: Arc<Mpv>,
@@ -218,6 +231,8 @@ struct Decks {
     /// The volume slider's percent, so a fade can scale the user's own level instead of
     /// overwriting it.
     volume: AtomicI64,
+    /// How far [`Player::duck`] holds the sound under that level, as an amplitude (f64 bits).
+    duck: AtomicU64,
     /// A track is loaded and paused on the idle deck, waiting to be faded in. Published by the
     /// idle deck's own `FileLoaded`, never by `preload`: `loadfile` returns long before mpv has
     /// the stream open, and a fade into a deck that is still opening plays silence over the
@@ -290,6 +305,10 @@ impl Decks {
 
     fn idle_deck(&self) -> usize {
         1 - self.active.load(Ordering::SeqCst)
+    }
+
+    fn ducked(&self) -> f64 {
+        f64::from_bits(self.duck.load(Ordering::Relaxed))
     }
 
     fn crossfade_secs(&self) -> f64 {
@@ -506,7 +525,11 @@ impl Player {
                 speed: 1.0,
                 semitones: 0,
                 reverb: Reverb::default(),
+                eq: eq::Slots::default(),
+                meter: [0; 2],
             }),
+            eq: Mutex::default(),
+            metering: AtomicBool::new(false),
             speed_bits: AtomicU64::new(1.0_f64.to_bits()),
             a: a.clone(),
             b: OnceLock::new(),
@@ -517,6 +540,7 @@ impl Player {
             manual_fade_paused: AtomicBool::new(false),
             manual_fade_url: Mutex::new(None),
             volume: AtomicI64::new(100),
+            duck: AtomicU64::new(1f64.to_bits()),
             preloaded: AtomicBool::new(false),
             preload_gen: AtomicU64::new(0),
             preload_armed: AtomicU64::new(0),
@@ -929,6 +953,20 @@ impl Player {
         Ok(())
     }
 
+    /// [`Self::clear_playlist`] for a track that should be the last one heard. False when nothing
+    /// was dropped: mid-fade with nothing held back, the lookahead the app knows of can be the
+    /// very track fading in, whose `TrackEnded` it has not handled yet.
+    pub fn drop_next(&self) -> bool {
+        {
+            let mut pending = self.decks.pending.lock().unwrap();
+            if self.decks.fading.load(Ordering::Acquire) {
+                return pending.take().is_some();
+            }
+        }
+        let _ = self.clear_playlist();
+        true
+    }
+
     /// Stop playback outright and empty the playlist: mpv goes idle and stays there.
     ///
     /// Not [`Self::clear_playlist`], which keeps the entry mpv is on. This exists for the audio
@@ -1053,11 +1091,23 @@ impl Player {
     /// onto a 60 dB loudness range instead (see [`perceptual_to_mpv`]), so steps stay roughly
     /// the same size and the bottom of the slider is actually quiet rather than just near-floor.
     pub fn set_volume(&self, volume: i64) -> Result<(), Error> {
-        self.mpv().set_property("volume", perceptual_to_mpv(volume))?;
+        self.mpv().set_property("volume", fade_volume(volume, self.decks.ducked()))?;
         // Remembered because a crossfade scales it on both decks, and because the deck that
         // fades in is not the one this was last set on.
         self.decks.volume.store(volume, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Hold the sound at `amp` (0 to 1, an amplitude) of the listener's level, which stays as set
+    /// and as read; 1 lets go. A crossfade under way takes it at its next step.
+    pub fn duck(&self, amp: f64) {
+        self.decks.duck.store(amp.to_bits(), Ordering::Relaxed);
+        // Under the lock a fade ends under: either `finish_fade` reads this, or it is written here.
+        let _swap = self.decks.pending.lock().unwrap();
+        if !self.is_crossfading() {
+            // Not through `set_volume`, which would store back a level the listener just changed.
+            let _ = self.mpv().set_property("volume", fade_volume(self.volume(), amp));
+        }
     }
 
     /// Current volume level (0-100).
@@ -1268,6 +1318,12 @@ fn ensure_reverb_asset(decks: &Decks, preset: u8) -> Result<std::path::PathBuf, 
 fn apply_filters(decks: &Decks, deck: usize, af: &AudioFilters) -> Result<(), Error> {
     let Some(mpv) = decks.mpv(deck) else { return Ok(()) };
     let mut chain = af_chain(af.gain[deck], 0, 1.0);
+    if !af.eq.is_empty() {
+        if !chain.is_empty() {
+            chain.push(',');
+        }
+        chain.push_str(&eq::entries(decks, af.eq));
+    }
     if af.reverb.enabled {
         if !chain.is_empty() {
             chain.push(',');
@@ -1311,6 +1367,12 @@ fn apply_filters(decks: &Decks, deck: usize, af: &AudioFilters) -> Result<(), Er
             chain.push(',');
         }
         chain.push_str(&stretch);
+    }
+    if af.meter[deck] != 0 {
+        if !chain.is_empty() {
+            chain.push(',');
+        }
+        chain.push_str(&eq::meter_entry(af.meter[deck]));
     }
     set_filter_chain(mpv, &chain).map_err(|e| {
         if af.reverb.enabled {
@@ -1364,6 +1426,18 @@ fn validate_lavfi(chain: &str) -> Result<(), libmpv2::Error> {
     probe.command("af", &["set", &quoted(chain)])
 }
 
+/// A path as a filter's option inside a graph. Two parsers read it, the option's and then the
+/// graph's: escaped for both, Windows drive letters included, and folders whose names hold
+/// apostrophes, spaces or the graph's own delimiters.
+fn lavfi_path(path: &std::path::Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .chars()
+        .flat_map(|c| if "\\': ".contains(c) { vec!['\\', c] } else { vec![c] })
+        .flat_map(|c| if "\\'[],;".contains(c) { vec!['\\', c] } else { vec![c] })
+        .collect()
+}
+
 fn reverb_filter(
     path: &std::path::Path,
     reverb: Reverb,
@@ -1371,15 +1445,7 @@ fn reverb_filter(
     speed: f64,
     semitones: i32,
 ) -> String {
-    // Two parsers: amovie's option value, then lavfi's graph. Escape both, including Windows
-    // drive letters and cache directories containing apostrophes, spaces, or graph delimiters.
-    let filename: String = path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .chars()
-        .flat_map(|c| if "\\': ".contains(c) { vec!['\\', c] } else { vec![c] })
-        .flat_map(|c| if "\\'[],;".contains(c) { vec!['\\', c] } else { vec![c] })
-        .collect();
+    let filename = lavfi_path(path);
     // afir's dry/wet options are input/output gain, NOT a dry/wet blend. Mix explicitly.
     // Keep the song at unity gain and add reflections at an independent wet level.
     // Changing presets, seeking, or skipping rebuilds the room and resets its tail.
@@ -2080,7 +2146,7 @@ fn start_crossfade(decks: &Arc<Decks>, from: usize, t: Transition) {
         // Nothing is being heard, so there is nothing to ramp: get the old track off the output
         // and leave the new one paused at full level, where it was loaded.
         tracing::info!(from, "switching decks to a paused track");
-        if let Some(url) = finish_fade(decks, &out, &incoming, true) {
+        if let Some(url) = finish_fade(decks, &out, &incoming, None) {
             preload_pending(decks, url);
         }
         return;
@@ -2090,14 +2156,12 @@ fn start_crossfade(decks: &Arc<Decks>, from: usize, t: Transition) {
     let spawned = std::thread::Builder::new().name("mpv-crossfade".into()).spawn(move || {
         let (decks, out, incoming) = (ramp, fade_out, fade_in);
         let started = std::time::Instant::now();
-        let mut cancelled = false;
-        loop {
+        let full = loop {
             std::thread::sleep(FADE_STEP);
             // A pause, a seek or a skip landed. Stop writing volumes: by now one of these decks
             // is holding a track nobody asked for.
             if decks.fade_gen.load(Ordering::SeqCst) != gen {
-                cancelled = true;
-                break;
+                break None;
             }
             // How far along the fade should be by now, read off the clock rather than counted in
             // steps. A volume write can stall behind the deck's audio thread (400 ms measured,
@@ -2106,15 +2170,16 @@ fn start_crossfade(decks: &Arc<Decks>, from: usize, t: Transition) {
             let done = ramp_progress(started.elapsed(), fade);
             let turn = done * std::f64::consts::FRAC_PI_2;
             let vol = decks.volume.load(Ordering::Relaxed);
-            let _ = out.set_property("volume", fade_volume(vol, turn.cos()));
-            let _ = incoming.set_property("volume", fade_volume(vol, turn.sin()));
+            let duck = decks.ducked();
+            let _ = out.set_property("volume", fade_volume(vol, turn.cos() * duck));
+            let _ = incoming.set_property("volume", fade_volume(vol, turn.sin() * duck));
             if done >= 1.0 {
-                break;
+                break Some(duck);
             }
-        }
+        };
         // A lookahead that arrived mid-fade was held back rather than loaded over the track that
         // was still fading out. Now there is a free deck for it.
-        if let Some(url) = finish_fade(&decks, &out, &incoming, cancelled) {
+        if let Some(url) = finish_fade(&decks, &out, &incoming, full) {
             preload_pending(&decks, url);
         }
     });
@@ -2124,7 +2189,7 @@ fn start_crossfade(decks: &Arc<Decks>, from: usize, t: Transition) {
         // over instead of fading, rather than playing the rest of the song at the silence it was
         // preloaded with.
         tracing::warn!(error = %e, "couldn't spawn the crossfade thread");
-        if let Some(url) = finish_fade(decks, &out, &incoming, true) {
+        if let Some(url) = finish_fade(decks, &out, &incoming, None) {
             preload_pending(decks, url);
         }
     }
@@ -2146,9 +2211,10 @@ fn preload_pending(decks: &Arc<Decks>, url: String) {
 /// End a fade, however it ended. Stops the deck that was going out and puts its volume back where
 /// the user has it, so it is ready to be the next preload.
 ///
-/// A `cancelled` fade also has to bring the *incoming* deck up to full level: it was cut mid-ramp
-/// and it is the one the user is listening to. Without that, skipping one second into a five
-/// second fade leaves the new track at a third of its volume, swelling for the next four seconds.
+/// `full` is the [`Player::duck`] the ramp left the *incoming* deck at full level under, None for a
+/// fade cut short. That one has to be brought up here: it was cut mid-ramp and it is the one the
+/// user is listening to. Without that, skipping one second into a five second fade leaves the new
+/// track at a third of its volume, swelling for the next four seconds.
 ///
 /// Returns a lookahead that arrived mid-fade, if one did. Clearing `fading` and taking `pending`
 /// happen under the same lock that [`Player::enqueue`] reads `fading` under, so a URL can't slip
@@ -2157,15 +2223,16 @@ fn finish_fade(
     decks: &Decks,
     out: &Arc<Mpv>,
     incoming: &Arc<Mpv>,
-    cancelled: bool,
+    full: Option<f64>,
 ) -> Option<String> {
     let vol = decks.volume.load(Ordering::Relaxed);
     let _ = out.command("stop", &[]);
     let _ = out.set_property("volume", perceptual_to_mpv(vol));
-    if cancelled {
-        let _ = incoming.set_property("volume", perceptual_to_mpv(vol));
-    }
     let mut pending = decks.pending.lock().unwrap();
+    let duck = decks.ducked();
+    if full != Some(duck) {
+        let _ = incoming.set_property("volume", fade_volume(vol, duck));
+    }
     decks.fading.store(false, Ordering::Release);
     pending.take()
 }
@@ -2282,7 +2349,8 @@ mod tests {
         }
     }
     use super::{
-        af_chain, is_ao_init_failed, loadfile_args, loop_wrapped, perceptual_to_mpv, quoted,
+        af_chain, fade_volume, is_ao_init_failed, loadfile_args, loop_wrapped, perceptual_to_mpv,
+        quoted,
     };
 
     #[test]
@@ -3071,6 +3139,49 @@ mod tests {
             assert_eq!(incoming.get_property::<f64>("speed").unwrap(), 1.2);
         }
         p.stop().unwrap();
+    }
+
+    #[test]
+    fn the_last_track_drops_what_waits_behind_a_fade_but_not_the_fade() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = super::Player::new(dir.path().to_str().unwrap()).unwrap();
+        assert!(p.drop_next());
+        p.decks.fading.store(true, super::Ordering::Release);
+        assert!(!p.drop_next(), "the lookahead may be the track fading in");
+        *p.decks.pending.lock().unwrap() = Some("next".into());
+        assert!(p.drop_next());
+        assert!(p.decks.pending.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_fade_that_ends_as_the_duck_lifts_leaves_the_new_track_at_full_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = super::Player::new(dir.path().to_str().unwrap()).unwrap();
+        p.set_volume(80).unwrap();
+        p.duck(0.5);
+        // The ramp's last step, then a duck lifted before the fade is over.
+        p.decks.fading.store(true, super::Ordering::Release);
+        p.duck(1.);
+        let live = p.mpv().clone();
+        super::finish_fade(&p.decks, &p.idle_mpv().unwrap(), &live, Some(0.5));
+        let heard = live.get_property::<f64>("volume").unwrap();
+        assert!((heard - perceptual_to_mpv(80)).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_ducked_sound_keeps_the_listeners_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = super::Player::new(dir.path().to_str().unwrap()).unwrap();
+        let heard = || p.mpv().get_property::<f64>("volume").unwrap();
+        p.set_volume(80).unwrap();
+        p.duck(0.5);
+        assert!((heard() - fade_volume(80, 0.5)).abs() < 0.01);
+        // Changed on the way down: the new level, as far down as it was.
+        p.set_volume(40).unwrap();
+        assert!((heard() - fade_volume(40, 0.5)).abs() < 0.01);
+        p.duck(1.);
+        assert!((heard() - perceptual_to_mpv(40)).abs() < 0.01);
+        assert_eq!(p.volume(), 40);
     }
 
     #[test]

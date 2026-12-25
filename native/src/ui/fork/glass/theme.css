@@ -1,0 +1,143 @@
+.theme-glass {
+	--background: oklch(0.995 0 0);
+	--foreground: oklch(0.2 0 0);
+	--card: oklch(0.975 0 0);
+	--card-foreground: oklch(0.2 0 0);
+	--popover: oklch(0.99 0 0 / 72%);
+	--popover-foreground: oklch(0.2 0 0);
+	--primary: oklch(0.603 0.218 257.4);
+	--primary-foreground: oklch(1 0 0);
+	--secondary: oklch(0 0 0 / 6%);
+	--secondary-foreground: oklch(0.2 0 0);
+	--muted: oklch(0 0 0 / 5%);
+	--muted-foreground: oklch(0.47 0 0);
+	--accent: oklch(0.603 0.218 257.4);
+	--accent-foreground: oklch(1 0 0);
+	--destructive: oklch(0.628 0.226 25.6);
+	--border: oklch(0 0 0 / 10%);
+	--input: oklch(0 0 0 / 12%);
+	--ring: oklch(0.603 0.218 257.4);
+	--chart-1: oklch(0.603 0.218 257.4);
+	--chart-2: oklch(0.72 0.13 215);
+	--chart-3: oklch(0.51 0.23 277);
+	--chart-4: oklch(0.62 0.21 304);
+	--chart-5: oklch(0.66 0.21 354);
+	--sidebar: oklch(1 0 0 / 0%);
+	--sidebar-foreground: oklch(0.2 0 0);
+	--sidebar-primary: oklch(0.603 0.218 257.4);
+	--sidebar-primary-foreground: oklch(1 0 0);
+	--sidebar-accent: oklch(0 0 0 / 7%);
+	--sidebar-accent-foreground: oklch(0.2 0 0);
+	--sidebar-border: oklch(0 0 0 / 8%);
+	--sidebar-ring: oklch(0.603 0.218 257.4);
+	--radius: 0.75rem;
+	--font-sans: ui-sans-serif, system-ui, sans-serif;
+	--font-heading: ui-sans-serif, system-ui, sans-serif;
+	--font-serif: ui-serif, Georgia, serif;
+	--font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	--shadow-2xs: 0 1px 2px 0 rgb(0 0 0 / 0.04);
+	--shadow-xs: 0 1px 3px 0 rgb(0 0 0 / 0.06);
+	--shadow-sm: 0 2px 6px 0 rgb(0 0 0 / 0.08);
+	--shadow-md: 0 4px 12px -2px rgb(0 0 0 / 0.1);
+	--shadow-lg: 0 8px 24px -4px rgb(0 0 0 / 0.12);
+	--shadow-xl: 0 16px 40px -8px rgb(0 0 0 / 0.16);
+	--shadow-2xl: 0 24px 64px -12px rgb(0 0 0 / 0.28);
+	/* Liquid glass, as Apple draws it: a thin fill, a bright rim along the top edge, a softer one
+	   all round, a sheen across, and a soft drop. */
+	--glass-fill: oklch(1 0 0 / 50%);
+	--glass-fill-strong: oklch(0.99 0 0 / 74%);
+	--glass-rim:
+		inset 0 0 0 0.5px oklch(0 0 0 / 7%), inset 0 1px 0 0 oklch(1 0 0 / 80%),
+		inset 0 -0.5px 0 0 oklch(1 0 0 / 40%);
+	--glass-sheen: linear-gradient(
+		160deg,
+		oklch(1 0 0 / 38%) 0%,
+		oklch(1 0 0 / 0%) 38%,
+		oklch(1 0 0 / 0%) 70%,
+		oklch(1 0 0 / 16%) 100%
+	);
+	--glass-drop: 0 10px 30px -8px oklch(0 0 0 / 18%), 0 2px 6px -2px oklch(0 0 0 / 8%);
+	--glass-blur: blur(22px) saturate(1.9);
+	/* The page's own tint over the window's glass: enough to hold text, not enough to hide it. */
+	--glass-page: oklch(1 0 0 / 42%);
+}
+
+.dark.theme-glass {
+	--background: oklch(0.2 0 0);
+	--foreground: oklch(0.97 0 0);
+	--card: oklch(0.235 0 0);
+	--card-foreground: oklch(0.97 0 0);
+	--popover: oklch(0.24 0 0 / 72%);
+	--popover-foreground: oklch(0.97 0 0);
+	--primary: oklch(0.62 0.2 255);
+	--primary-foreground: oklch(1 0 0);
+	--secondary: oklch(1 0 0 / 10%);
+	--secondary-foreground: oklch(0.97 0 0);
+	--muted: oklch(1 0 0 / 8%);
+	--muted-foreground: oklch(0.72 0 0);
+	--accent: oklch(0.62 0.2 255);
+	--accent-foreground: oklch(1 0 0);
+	--destructive: oklch(0.68 0.2 25);
+	--border: oklch(1 0 0 / 10%);
+	--input: oklch(1 0 0 / 14%);
+	--ring: oklch(0.62 0.2 255);
+	--chart-1: oklch(0.62 0.2 255);
+	--chart-2: oklch(0.78 0.12 215);
+	--chart-3: oklch(0.58 0.2 277);
+	--chart-4: oklch(0.68 0.19 304);
+	--chart-5: oklch(0.7 0.19 354);
+	--sidebar: oklch(0 0 0 / 0%);
+	--sidebar-foreground: oklch(0.97 0 0);
+	--sidebar-primary: oklch(0.62 0.2 255);
+	--sidebar-primary-foreground: oklch(1 0 0);
+	--sidebar-accent: oklch(1 0 0 / 10%);
+	--sidebar-accent-foreground: oklch(0.97 0 0);
+	--sidebar-border: oklch(1 0 0 / 8%);
+	--sidebar-ring: oklch(0.62 0.2 255);
+	--glass-fill: oklch(0.32 0 0 / 45%);
+	--glass-fill-strong: oklch(0.25 0 0 / 76%);
+	--glass-rim:
+		inset 0 0 0 0.5px oklch(1 0 0 / 13%), inset 0 1px 0 0 oklch(1 0 0 / 22%),
+		inset 0 -0.5px 0 0 oklch(1 0 0 / 6%);
+	--glass-sheen: linear-gradient(
+		160deg,
+		oklch(1 0 0 / 10%) 0%,
+		oklch(1 0 0 / 0%) 38%,
+		oklch(1 0 0 / 0%) 70%,
+		oklch(1 0 0 / 5%) 100%
+	);
+	--glass-drop: 0 10px 30px -8px oklch(0 0 0 / 55%), 0 2px 6px -2px oklch(0 0 0 / 30%);
+	--glass-page: oklch(0.17 0 0 / 40%);
+}
+
+html.art-tint.theme-glass:not(.dark) {
+	--popover: oklch(0.995 0.01 var(--art-h) / 72%);
+	--secondary: oklch(0.5 0.08 var(--art-h) / 10%);
+	--muted: oklch(0.5 0.06 var(--art-h) / 8%);
+	--sidebar: oklch(1 0 0 / 0%);
+	--sidebar-accent: oklch(0.5 0.08 var(--art-h) / 12%);
+}
+
+html.art-tint.dark.theme-glass {
+	--popover: oklch(0.225 0.038 var(--art-h) / 72%);
+	--secondary: oklch(0.8 0.06 var(--art-h) / 12%);
+	--muted: oklch(0.8 0.05 var(--art-h) / 10%);
+	--sidebar: oklch(0 0 0 / 0%);
+	--sidebar-accent: oklch(0.8 0.06 var(--art-h) / 14%);
+}
+
+.mock.theme-glass {
+	background:
+		linear-gradient(oklch(1 0 0 / 55%), oklch(1 0 0 / 55%)),
+		radial-gradient(circle at 15% 20%, oklch(0.72 0.17 250), transparent 55%),
+		radial-gradient(circle at 85% 85%, oklch(0.75 0.16 330), transparent 55%),
+		oklch(0.82 0.08 200);
+}
+
+.mock.theme-glass.dark {
+	background:
+		linear-gradient(oklch(0 0 0 / 55%), oklch(0 0 0 / 55%)),
+		radial-gradient(circle at 15% 20%, oklch(0.5 0.17 250), transparent 55%),
+		radial-gradient(circle at 85% 85%, oklch(0.5 0.16 330), transparent 55%),
+		oklch(0.35 0.06 200);
+}

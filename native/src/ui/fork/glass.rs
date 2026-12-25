@@ -1,6 +1,6 @@
 //! Fork: the Liquid Glass theme (`ui/src/lib/fork/glass.svelte.ts`, `src-tauri/src/glass.rs`).
 //!
-//! The palette is layout.css's `.theme-glass`, read like every other preset's (`theme.rs`). What
+//! The palette is `glass/theme.css`'s `.theme-glass`, read like every other preset's (`theme.rs`). What
 //! this adds is the window half and the fills: AppKit's `NSGlassEffectView` under GPUI's view
 //! (`mac.rs`), which exists on macOS 26 and later only, the windows made see-through over it, the
 //! appearance held to the mode the user forced (the glass tints by AppKit's appearance, which
@@ -24,6 +24,8 @@ use crate::theme;
 
 #[cfg(target_os = "macos")]
 mod mac;
+
+pub(crate) const INK_WASH: f32 = 0.14;
 
 /// The preset's id, as the web and `native_theme` keep it.
 pub const ID: &str = "glass";
@@ -62,7 +64,7 @@ fn preset_on(db: &Db, supported: bool) -> String {
 
 // --- The fills ----------------------------------------------------------------------------------
 
-/// The `--glass-*` tokens of layout.css in one mode: what the shell's surfaces take while the
+/// The `--glass-*` tokens of `glass/theme.css` in one mode: what the shell's surfaces take while the
 /// theme is on. `theme::apply` keeps it in `theme::Extra`; [`look`] reads it.
 #[derive(Clone)]
 pub struct Look {
@@ -84,11 +86,10 @@ pub struct Look {
     wallpaper: [Hsla; 4],
 }
 
-const CSS: &str = theme::CSS;
-const MOCK: &str = include_str!("../../../../ui/src/lib/components/ThemeMock.svelte");
+pub(crate) const CSS: &str = include_str!("glass/theme.css");
 
 impl Look {
-    /// The fills in light or dark, read out of layout.css once each.
+    /// The fills in light or dark, read out of `glass/theme.css` once each.
     pub(crate) fn get(dark: bool) -> Option<Look> {
         static LOOKS: LazyLock<[Option<Look>; 2]> =
             LazyLock::new(|| [Look::read(false), Look::read(true)]);
@@ -97,13 +98,13 @@ impl Look {
 
     fn read(dark: bool) -> Option<Look> {
         let mut all = block(CSS, ".theme-glass");
-        let mut mock = colours(MOCK, ".mock.theme-glass");
+        let mut mock = colours(CSS, ".mock.theme-glass");
         if dark {
             all.extend(block(CSS, ".dark.theme-glass"));
-            mock = colours(MOCK, ".mock.theme-glass.dark");
+            mock = colours(CSS, ".mock.theme-glass.dark");
         }
         let get = |name: &str| all.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
-        let c = |name: &str| get(name).and_then(|v| theme::color(v, 0., 0.));
+        let c = |name: &str| get(name).and_then(theme::literal_color);
         let (sheen, rim, drop) = (get("glass-sheen")?, get("glass-rim")?, get("glass-drop")?);
         let shadow_md = get("shadow-md")?;
         // `linear-gradient(wash, wash), radial(.. light ..), radial(.. light ..), base`.
@@ -200,8 +201,8 @@ pub fn title_bar<E: Styled>(bar: E, cx: &App) -> E {
 /// The sidebar under glass: a pane of glass floating in the window's, held off the frame and the
 /// page (`[data-nav-rail]`, as Finder and Music draw theirs on macOS 26). `rail` is the sidebar's
 /// whole-size root; the gap goes round it.
-pub fn rail(rail: Div, cx: &App) -> Div {
-    let Some(g) = look(cx) else { return rail };
+pub fn rail<E: Styled + IntoElement>(rail: E, cx: &App) -> Div {
+    let Some(g) = look(cx) else { return div().size_full().child(rail) };
     div().size_full().px(px(GAP)).pb(px(GAP)).child(
         rail.border_color(Hsla::transparent_black())
             .rounded(px(RAIL_R))
@@ -410,7 +411,7 @@ pub fn mock_bar(bar: Div, cx: &App) -> Div {
         .shadow(g.rim())
 }
 
-// --- layout.css's multi-line values ---------------------------------------------------------------
+// --- The CSS's multi-line values ------------------------------------------------------------------
 
 /// The custom properties of each block whose selector is exactly `selector`, comments dropped and
 /// a value that runs over several lines read whole. `theme::rule` reads one line per property.
@@ -435,7 +436,7 @@ fn colours(css: &str, selector: &str) -> Vec<Hsla> {
     let mut rest = text.as_str();
     while let Some(at) = rest.find("oklch(") {
         let Some(end) = rest[at..].find(')') else { break };
-        out.extend(theme::color(&rest[at..=at + end], 0., 0.));
+        out.extend(theme::literal_color(&rest[at..=at + end]));
         rest = &rest[at + end + 1..];
     }
     out
@@ -516,7 +517,7 @@ fn shadows(value: &str) -> Option<Vec<BoxShadow>> {
 /// `oklch(..)` as `theme::color` reads it, or `rgb(R G B / A)` with 0..255 channels.
 fn css_colour(value: &str) -> Option<Hsla> {
     let Some(inner) = value.strip_prefix("rgb(").and_then(|v| v.strip_suffix(')')) else {
-        return theme::color(value, 0., 0.);
+        return theme::literal_color(value);
     };
     let (rgb, a) = inner.split_once('/').unwrap_or((inner, "1"));
     let mut channels = rgb.split_whitespace().map(|c| c.parse::<f32>().ok().map(|c| c / 255.));
@@ -532,7 +533,7 @@ fn gradient(value: &str) -> Option<(f32, Vec<(Hsla, f32)>)> {
     let stops = parts
         .map(|stop| {
             let end = stop.rfind(')')?;
-            let color = theme::color(&stop[..=end], 0., 0.)?;
+            let color = theme::literal_color(&stop[..=end])?;
             let at = stop[end + 1..].trim().strip_suffix('%')?.parse::<f32>().ok()?;
             Some((color, at / 100.))
         })
@@ -729,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn glass_fills_read_out_of_layout_css() {
+    fn glass_fills_read_out_of_the_theme() {
         for dark in [false, true] {
             let g = Look::read(dark).unwrap_or_else(|| panic!("dark {dark}"));
             assert!(g.fill.a > 0. && g.fill.a < 1., "{:?}", g.fill);

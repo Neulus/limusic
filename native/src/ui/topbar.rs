@@ -4,17 +4,17 @@
 //! and Last.fm, each only once it is switched on), the views (Listen Together, theater, mini
 //! player), then the account beside the window's buttons.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::Focusable as _;
 use gpui::{
-    anchored, deferred, div, img, prelude::*, px, Anchor, AnyElement, App, Context, Entity,
-    EventEmitter, FontWeight, Global, Hsla, ImageSource, MouseButton, Window,
+    anchored, deferred, div, img, prelude::*, px, Anchor, AnyElement, AnyView, App, Context,
+    Entity, EventEmitter, FontWeight, Global, Hsla, MouseButton, StyleRefinement, Window,
 };
 use gpui_base::ElementExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Enter, Escape, Input, InputEvent, InputState};
+use gpui_component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme as _, TitleBar};
 use innertube::BrowseItem;
@@ -22,7 +22,7 @@ use limusic_core::state::AppState;
 use serde_json::Value;
 
 use super::home::Search;
-use super::palette::{link_kind, link_of, open_link, Link};
+use super::palette::{how_face, open_link, How, Offer};
 use super::settings::Tab;
 use super::suggest::{self, Host, Typeahead};
 use super::widgets::{button, ghost, icon};
@@ -129,6 +129,8 @@ fn plain(
             .items_center()
             .justify_center()
             .bg(theme.accent.opacity(t))
+            // Material You's titlebar buttons are pills (D130).
+            .when(crate::theme::extra(cx).material, |d| d.rounded_full())
             .when(!on, |d| d.opacity(0.25))
             .when(on, |d| d.cursor_pointer())
             .tooltip(move |window, cx| {
@@ -193,17 +195,18 @@ fn keycap(label: &str, fg: Hsla, muted: Hsla) -> gpui::Div {
 }
 
 /// The search field in the middle (`SearchSuggest.svelte`, as Home's): YouTube's suggestions as
-/// you type, Enter on the search page. A pasted link turns the panel into one row that opens it,
-/// and focusing the empty field offers a link already on the clipboard. Ctrl+K, named at its
-/// right, opens the palette.
+/// you type, Enter on the search page. A pasted link turns the panel into one row that opens it, or
+/// a row for each thing to do with it, and focusing the empty field offers a link already on the
+/// clipboard. Ctrl+K, named at its right, opens the palette.
 pub(super) struct TopSearch {
     input: Entity<InputState>,
     /// The free space between the bar's sides, from the shell's last frame (`place`).
     pub(super) room: std::rc::Rc<std::cell::Cell<Option<(f32, f32)>>>,
     typeahead: Typeahead,
-    /// The link the panel offers: the field's text, or the clipboard's (`copied`).
-    link: Option<(String, Link)>,
-    copied: bool,
+    /// The link the panel offers: the field's text, or the clipboard's.
+    link: Option<Offer>,
+    /// Which of the link's rows Enter takes.
+    link_at: usize,
 }
 
 impl EventEmitter<Search> for TopSearch {}
@@ -215,15 +218,14 @@ impl TopSearch {
         cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => {
                 if this.link.is_some() {
-                    this.open(window, cx);
+                    this.open(this.link_at, window, cx);
                 } else {
                     this.submit(cx);
                 }
             }
             InputEvent::Change => {
                 let text = input.read(cx).value().trim().to_owned();
-                this.copied = false;
-                this.link = link_of(&text).map(|l| (text.clone(), l));
+                this.offer(Offer::typed(&text, cx));
                 if this.link.is_some() {
                     this.typeahead.close();
                 } else {
@@ -231,24 +233,20 @@ impl TopSearch {
                 }
                 cx.notify();
             }
-            // Read only now, as the user comes to the field: the clipboard is theirs, and only
-            // a link on it is ever shown.
-            InputEvent::Focus if input.read(cx).value().trim().is_empty() => {
-                let copied = cx
-                    .read_from_clipboard()
-                    .and_then(|c| c.text())
-                    .and_then(|text| link_of(&text).map(|l| (text.trim().to_owned(), l)));
-                this.copied = copied.is_some();
-                this.link = copied;
+            // The clipboard is read only now, as the user comes to the field: it is theirs, and
+            // only a link on it is ever shown. A link left in the field is offered afresh: a queue
+            // may have started since.
+            InputEvent::Focus => {
+                let text = input.read(cx).value();
+                let text = text.trim();
+                let link = if text.is_empty() { Offer::copied(cx) } else { Offer::typed(text, cx) };
+                this.offer(link);
                 cx.notify();
             }
             // Clicking anywhere else moves the focus away, which is when the panel goes.
             InputEvent::Blur => {
                 this.typeahead.close();
-                if this.copied {
-                    this.link = None;
-                    this.copied = false;
-                }
+                this.link.take_if(|l| l.copied);
                 cx.notify();
             }
             _ => {}
@@ -259,8 +257,13 @@ impl TopSearch {
             room: Default::default(),
             typeahead: Typeahead::default(),
             link: None,
-            copied: false,
+            link_at: 0,
         }
+    }
+
+    fn offer(&mut self, link: Option<Offer>) {
+        self.link = link;
+        self.link_at = 0;
     }
 
     /// The field's offset and width this frame, or `None` while it folds to a button.
@@ -276,7 +279,6 @@ impl TopSearch {
         });
         self.typeahead.close();
         self.link = None;
-        self.copied = false;
         cx.notify();
     }
 
@@ -284,60 +286,78 @@ impl TopSearch {
         self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    /// Open the offered link and empty the field, as the web's dialog does.
-    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, link)) = self.link.take() else { return };
-        self.copied = false;
+    /// Do what row `k` says with the offered link and empty the field, as the web's dialog does.
+    fn open(&mut self, k: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Offer { link, hows, .. }) = self.link.take() else { return };
         self.input.update(cx, |i, cx| i.set_value("", window, cx));
         cx.notify();
-        open_link(link, window, cx);
+        open_link(link, hows[k], window, cx);
     }
 
-    /// The panel's one row for a link: what it opens, and the link itself.
+    /// The arrows walk a link's rows, and wrap.
+    fn walk(&mut self, down: bool, cx: &mut Context<Self>) {
+        if let Some(link) = &self.link {
+            self.link_at = palette::step(self.link_at, link.hows.len(), down);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// The panel for a link: the row that opens it, or what it is over a row for each thing to do
+    /// with it. The first is lit from the start, as Enter takes it, and the pointer lights the one
+    /// it moves over.
     fn link_panel(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let Some((text, link)) = &self.link else { return div().into_any_element() };
+        let Some(offer) = &self.link else { return div().into_any_element() };
         let theme = cx.theme();
-        let (primary, muted, border, pop) =
-            (theme.primary, theme.muted_foreground, theme.border, theme.popover);
+        let (fg, muted, border, pop) =
+            (theme.foreground, theme.muted_foreground, theme.border, theme.popover);
         let accent = theme.accent;
-        let title = t(if self.copied { "dialogs.link.open_copied" } else { "dialogs.link.title" });
-        let line = format!("{} · {}", link_kind(link), text);
-        let this = cx.entity().downgrade();
-        let row = motion::hovered("title-link-row", move |h, _, _| {
-            let row = div()
-                .id("title-link-row")
+        let several = offer.hows.len() > 1;
+        let heading = several.then(|| {
+            div()
                 .flex()
                 .items_center()
                 .gap_3()
                 .px_3()
                 .py_2()
-                .cursor_pointer()
-                .bg(accent.opacity(4. * h.t))
-                // On press, ahead of the field's blur, as the typeahead's rows.
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    let _ = this.update(cx, |this, cx| this.open(window, cx));
-                })
-                .child(
-                    div()
-                        .size_9()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(theme::radius_md())
-                        .bg(primary.opacity(0.12))
-                        .child(icon("Link04Icon").size_4().text_color(primary)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-                        .child(div().text_xs().text_color(muted).truncate().child(line)),
-                );
-            h.track(row).into_any_element()
+                .border_b_1()
+                .border_color(border)
+                .children(offer.face(36., cx))
         });
+        let rows: Vec<_> = (offer.hows.iter().enumerate())
+            .map(|(k, &how)| {
+                let on = k == self.link_at;
+                let face = match how {
+                    How::Open => offer.face(36., cx).into(),
+                    _ => how_face(how, 36., if on { fg } else { muted }, cx),
+                };
+                div()
+                    .id(("title-link-row", k))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(accent.opacity(6.)))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.link_at != k {
+                            this.link_at = k;
+                            cx.notify();
+                        }
+                    }))
+                    // On press, ahead of the field's blur, as the typeahead's rows.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open(k, window, cx);
+                        }),
+                    )
+                    .children(face)
+            })
+            .collect();
         div()
             .absolute()
             .top_full()
@@ -355,7 +375,8 @@ impl TopSearch {
                         .border_color(border)
                         .bg(pop)
                         .shadow_xl()
-                        .child(row),
+                        .children(heading)
+                        .children(rows),
                 ),
             ))
             .into_any_element()
@@ -506,13 +527,14 @@ impl Render for TopSearch {
                     // A link takes Enter before the field's own search.
                     .capture_action(cx.listener(|this, _: &Enter, window, cx| {
                         if this.link.is_some() && this.focused(window, cx) {
-                            this.open(window, cx);
+                            this.open(this.link_at, window, cx);
                             cx.stop_propagation();
                         }
                     }))
+                    .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.walk(true, cx)))
+                    .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.walk(false, cx)))
                     .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                         if this.link.take().is_some() {
-                            this.copied = false;
                             cx.notify();
                             cx.stop_propagation();
                         }
@@ -730,12 +752,6 @@ fn lastfm_card(_: &mut Window, cx: &mut App) -> AnyElement {
 
 impl Shell {
     pub(super) fn titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        static ICON: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
-            Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
-                include_bytes!("../../../src-tauri/icons/64x64.png").to_vec(),
-            ))
-        });
         let nav = self.nav.read(cx);
         let (can_back, can_forward) = (nav.can_back(), nav.can_forward());
         // Where there is no room for the field, a search button that opens the palette.
@@ -796,7 +812,7 @@ impl Shell {
                 .h_full()
                 .flex()
                 .items_center()
-                .child(img(ImageSource::Image(ICON.clone())).size_4().ml_1().mr_1().flex_none())
+                .child(img(crate::appicon::logo()).size_4().ml_1().mr_1().flex_none())
                 .child(plain(
                     "title-back",
                     "ArrowLeft01Icon",
@@ -858,7 +874,15 @@ impl Shell {
                                 palette::toggle,
                             ))
                         })
-                        .when(!folded, |d| d.child(search)),
+                        // Cached: a text field writes to its own state as it draws, which counts as a
+                        // change for a view that is not, and built the field again on every frame
+                        // anything in the window moved.
+                        .when(!folded, |d| {
+                            d.child(
+                                AnyView::from(search)
+                                    .cached(StyleRefinement::default().size_full()),
+                            )
+                        }),
                 )
                 .children(discord)
                 .children(lastfm)

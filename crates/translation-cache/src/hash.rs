@@ -50,7 +50,7 @@ pub fn is_lyrics_hash(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Cross-check vector for the app-side implementation (src-tauri/src/ai).
+    /// Cross-check vector for the app-side implementation (crates/core/src/ai/hash.rs).
     const VECTOR_LINES: [&str; 3] = ["  Hello   world ", "", "안녕\t하세요"];
     const VECTOR_HASH: &str = "84f840e63c70946589b378fc8a3ca10f369c15bac6fba04a64a4b78ff84a03a9";
 

@@ -1,27 +1,21 @@
-# Native app: parity checklist
+# What the app does, and what it still lacks
 
-What the GPUI app (`native/`) does next to the Tauri app. The goal is every feature of the Tauri
-app; once that is reached, the resource comparison runs again and we decide what comes next
-(D36 in [DECISIONS.md](DECISIONS.md)).
+The app (`native/`) next to the Tauri app it replaced in 2.0 (D139 in [DECISIONS.md](DECISIONS.md)).
+What is unchecked here is the work for 2.1 and later, keyboard focus first.
 
-**Taking an item:** say which one in the PR's conversation first, so two people don't build the
-same screen. One item per PR, opened into `feat/gpui-native`. Tick it in your PR with the commit.
+**Taking an item:** say which one on Discord or in a draft PR first, so two people don't build the
+same screen. One item per PR, opened into `dev`. Tick it in your PR with the commit: a PR that
+touches this list needs no issue.
 Ticked items carry the commit that built them; a bare tick predates the list.
 
-Last full check: 2026-12-15, `feat/gpui-native` at the packaging merge (Keyboard shortcuts,
-Settings and System integration rechecked at the global hotkeys merge, 2026-12-18; Shell, Keyboard
-shortcuts and Settings › Appearance at the zoom merge, 2026-12-18; Home and History rechecked at
-the Edit Home merge, 2026-12-18; Home, Search and the detail pages at the See all merge,
-2026-12-18; the album, playlist and artist pages at the suggestions merge, 2026-12-18; Library, the album, playlist and artist pages and Settings at the classic carry merge, 2026-12-19; Test builds at the switch-back and Limusic Beta merges, 2026-12-19; Shell, Settings and System integration at the startup and window merge, 2026-12-19; Shell, Settings and System integration at the changelog and notifications merge, 2026-12-19; Lyrics and Settings › Playback at the lyric styling merge, 2026-12-19; Settings and the Now playing view at the lyric settings merge, 2026-12-18; Player bar and Theater mode at the output device merge,
-2026-12-18; System integration and Settings at the device link merge, 2026-12-18; Lyrics editor and Limusic Lyrics at the review page merge, 2026-12-16; Platforms rechecked; Shell,
-Settings and System integration at the updater merge the same day; Library as of 2026-12-14; the
-rest as of 2026-12-12, 38e4b1e4).
+Every area was last checked against the Tauri app between 2026-12-12 and 2026-12-23, as its work
+merged. A ticked item's commit says when.
 
 ## Overview
 
 | Area | Status | Area | Status |
 |---|---|---|---|
-| [Platforms](#platforms) | Linux only | [Music videos](#music-videos) | Done on Linux |
+| [Platforms](#platforms) | Linux; Windows and macOS through beta users | [Music videos](#music-videos) | Done on Linux |
 | [Engine, cipher, playback](#engine-cipher-playback) | Done | [Theater mode](#theater-mode) | Partial |
 | [Accounts and sign-in](#accounts-and-sign-in) | Done | [Mini player](#mini-player) | Partial |
 | [Shell and navigation](#shell-and-navigation) | Partial | [Comments](#comments) | Done (a tab only, D79) |
@@ -30,7 +24,7 @@ rest as of 2026-12-12, 38e4b1e4).
 | [Search](#search) | Partial | [Save to playlist](#save-to-playlist) | Done |
 | [Library](#library) | Done | [Create and edit playlist](#create-and-edit-playlist) | Done |
 | [History](#history) | Done | [Listen Together](#listen-together) | Partial |
-| [Album, playlist, artist pages](#album-playlist-and-artist-pages) | Partial | [Spotify import](#spotify-import) | Done (not yet checked live) |
+| [Album, playlist, artist pages](#album-playlist-and-artist-pages) | Done | [Spotify import](#spotify-import) | Done (not yet checked live) |
 | [Stats](#stats) | Partial | [Lyrics editor, Limusic Lyrics](#lyrics-editor-and-limusic-lyrics) | Partial |
 | [Player bar](#player-bar) | Partial | [Discord and scrobbling](#discord-and-scrobbling) | Partial |
 | [Now playing view](#now-playing-view) | Partial | [Settings](#settings) | Partial |
@@ -39,8 +33,8 @@ rest as of 2026-12-12, 38e4b1e4).
 
 ## Platforms
 
-Everything below was built and checked on Linux. Testers have run it on Windows 10 and 11 and on
-macOS (2026-12-15); reports from both are still the most useful help: see "What to test" in
+Everything below was built and checked on Linux. Beta users on Windows and macOS report it starts,
+plays and stays stable (2026-12-22); reports from both are still the most useful help: see "What to test" in
 [README.md](README.md).
 
 - [x] Linux on Wayland (Hyprland, NVIDIA)
@@ -48,7 +42,7 @@ macOS (2026-12-15); reports from both are still the most useful help: see "What 
 - [ ] Linux on Intel or AMD graphics (music videos use VA-API there; only NVIDIA's decoder has run)
 - [x] Windows 10 and 11: builds (`native.yml`)
 - [ ] Windows: starts (testers, 2026-12-15), plays, sign-in window, media keys, window buttons
-- [x] macOS on Apple Silicon: builds (`native.yml`)
+- [x] macOS on Apple Silicon: builds (`native-macos.yml`)
 - [ ] macOS: starts (testers, 2026-12-15), plays, sign-in window, media keys, window buttons
 - [ ] One app at a time on Windows and macOS: built on the Tauri app's own names (470a5df5),
       waiting on a tester to confirm it
@@ -57,7 +51,8 @@ macOS (2026-12-15); reports from both are still the most useful help: see "What 
       macOS keeps its first window minimum (D103)
 - [ ] A minimized window during a music video on X11, Windows and macOS (D44)
 - [ ] Tray, launch at login (and into the tray) and the system title bar on Windows and macOS:
-      built (59e7e396), never run (D117, D118)
+      built (59e7e396), never run (D117, D118). Launch at login on Windows did not start in beta.2
+      (a tester, 2026-12-22: the entry held a `\\?\` path); fixed, waiting on a tester
 
 ## Foundation and shell
 
@@ -72,10 +67,21 @@ macOS (2026-12-15); reports from both are still the most useful help: see "What 
       (05506d35, D51)
 - [x] Less memory at start and while playing (D78): Vulkan alone at start, a 16 MB cover cache,
       mpv without its Lua scripts; a video's contexts go 5 s after it leaves the screen (ef0b9e8e)
-- [ ] Memory comes back down after a music video (about 100 MB stays: the EGL and Mesa libraries
-      mpv loads, and driver pages)
-- [ ] Memory comes back down after long lists (Liked songs), artist pages and song changes
-- [ ] GPU memory falls to what is on screen once browsing stops, not only after new covers load
+- [ ] Memory comes back down after a music video: Mesa and LLVM no longer load beside NVIDIA's EGL
+      (28 MB); about 25 MB stays, 12 to 18 of it NVIDIA's own (D133)
+- [ ] Memory comes back down after long lists (Liked songs), artist pages and song changes: artist
+      and album pages do (D133); about 20 MB stays after a list of 1346, GPUI's layout table most
+      likely (D136)
+- [x] GPU memory falls to what is on screen a few seconds after each page, scroll or player view:
+      Home at 1080p 44 MiB at rest and after browsing, was 98 and 162 (0f49c4d5, a04e673f, 608edfc5,
+      D136)
+- [x] Less work at rest, while playing and in a scroll: the media keys wait instead of polling, the
+      search box and the theme's stylesheet are not read again on every frame, no scroll layers
+      (eb45cf6c4, 8f93ac1e1, fdb70fa9d, abb3dcb65, D144)
+- [ ] GPU memory on Windows: the GPUI layer there keeps two window-sized textures for paths and a
+      third window buffer, both gone on Linux (D136)
+- [ ] A music video's GPU memory on NVIDIA, about 220 MiB of it the driver's decoder: only decoding on
+      the processor avoids it (D136)
 
 ### Shell and navigation
 
@@ -92,6 +98,9 @@ macOS (2026-12-15); reports from both are still the most useful help: see "What 
       dropped on a playlist, play and pause on a cover, the playing playlist marked (653883bb)
 - [x] New in the native app (D123): Hide Liked Music and Hide On Repeat in Settings, keeping them
       out of the sidebar, Library and Home (f1ef9bc3)
+- [x] New in the native app (D138): Customize sidebar, the links, library sections and buttons
+      switched on or off and dragged into order, a History link, and Hide from sidebar on any one
+      card, with the sidebar itself as the preview (bc574c07)
 - [x] Collapse the sidebar to icons, and always under 1024 px (653883bb)
 - [x] Past the Tauri app (D124): folders of playlists, albums and artists, and folders in folders,
       as a tree in the sidebar that unfolds row by row, a page of their own, drag in and out with
@@ -106,6 +115,13 @@ macOS (2026-12-15); reports from both are still the most useful help: see "What 
 - [x] Titlebar entry: Listen Together (b0a1861f)
 - [x] Titlebar entry: Discord, with whether the Discord app is connected, and Last.fm (c2538068, D77)
 - [x] New playlist button (8aa6a7cc)
+- [x] Past the Tauri app: Arabic and Hebrew text, on one line, wrapped, cut short and in text
+      fields, reads the same way on every system, by its own first letter (02d7a90e, a2fe38ee, D132; not yet
+      seen on Windows and macOS)
+- [x] Past the Tauri app: Arabic in the language picker (half translated, English for the rest), its
+      sentences read from the right and its dates in Arabic; paragraphs, comments, lyrics and text
+      fields in Arabic or Hebrew sit against the right edge. The layout itself is not mirrored, by
+      decision (3a7341e9, c6f82b83, 42c792f0, D134; not yet seen on Windows and macOS)
 - [x] Long translations stay in their space: Settings titles wrap before their control, the
       sidebar's chips wrap, labels beside a count or a button are cut, wide tab bars scroll (b341b122)
 - [x] Command palette (18ffbefd)
@@ -128,6 +144,8 @@ macOS (2026-12-15); reports from both are still the most useful help: see "What 
       its own item
 - [x] Open link from outside: `limusic-native <link>`, a link handed to the running app, and
       `limusic://` on macOS open the way a pasted one does (99f000ce)
+- [x] New in the native app (D153): a song's link opened over a queue asks what to do with it: Play
+      now (the queue carries on after it), Play next, Add to queue or Start radio
 - [x] Update banner, with the download's progress and What's new (D86, 5d3a7e2b)
 - [x] Changelog: one dialog, every native release's notes newest first, from Settings › About,
       the bell's Updated notice, the update banner, and once by itself after an update (D116,
@@ -138,6 +156,9 @@ macOS (2026-12-15); reports from both are still the most useful help: see "What 
 - [x] Tray on Windows and macOS: left click shows the window, right click the menu; ✕ closes into
       the tray on Windows, into the Dock on macOS, Cmd+Q quits (#977) (59e7e396, D118; waiting on
       a Windows and a macOS tester)
+- [x] Text on a page can be marked and copied, as in the webview: page headers, the player view and
+      theater, comments, untimed lyrics, errors. Past the Tauri app: Copy on a right-click, and Copy
+      line and Copy all lyrics on timed lyrics (D154)
 - [x] Past the Tauri app: start at login waits in the tray only when an icon shows up within 10 s
       (a bar that starts after the app at login), and a single click restores on Windows (D117,
       D118)
@@ -292,22 +313,27 @@ macOS (2026-12-15); reports from both are still the most useful help: see "What 
       here over the whole list, Play waiting for it (5b0aef23)
 - [x] Column chooser: the header, pinned once it scrolls up, and its picker; one choice for every
       list, columns giving way as the list narrows (1a359b46)
-- [ ] The page menu's Play next and Add to queue in the sort on screen (they queue YouTube's order)
-- [ ] Scroll to end, beside the sort
+- [x] The page menu's Play next and Add to queue in the sort on screen, and Play and Shuffle with
+      them; past the Tauri app (D137), all of a long playlist and not only what has loaded (766952a0)
+- [x] Scroll to bottom, beside the sort: a glide that waits for the rest of a long list and gives
+      way to the wheel (766952a0)
 - [x] Past the Tauri app (D67): rows' saved-in-your-playlists mark with its card and a liked mark
       after the title, artist and album links, bold titles, the ⋯ and length always shown, the
       cells centred (09d95a77)
-- [ ] Rows' like and dislike buttons (the web reveals them on hover; ours shows the liked mark and
-      leaves rating to the menu)
+- [x] Rows' like and dislike buttons, under the pointer as on the web; the liked mark stays (766952a0,
+      D137)
 - [x] Date added's full date and time on hover; past the Tauri app (D113): recent ones read Today,
       Yesterday or the weekday, and Added by names who (746e54a6)
 - [x] Multi-select: the header's toggle, Shift ranges, Select all walking a long playlist, and
       the bar's play next, add to queue, save to playlist, remove (your playlist), play on repeat
       (8a594e6c)
-- [ ] Multi-select: Remove on Liked Music (an unlike per song, as Songs rows lack too)
-- [ ] Now playing pill on the playlist page (build it as D47 says)
+- [x] Multi-select: Remove on Liked Music, an unlike per song, paced and fifty at most (766952a0, D137)
+- [x] Now playing pill on the playlist page, and on albums; it leads to the copy that is playing when
+      a song is in the list twice (766952a0, D137)
 - [x] Edit and delete playlist (8aa6a7cc)
-- [ ] Drag to reorder
+- [x] Drag to reorder, by mouse, pen or finger; past the Tauri app (D137), ticked songs move together,
+      a filtered list too, Move to the top and bottom in the row's menu, and moves never wait for
+      each other (766952a0)
 - [x] Suggestions: the shelf at the list's foot and the corner dock with its tray; past the Tauri
       app (D113), a pick's place goes to the next suggestion, the song lands lit (746e54a6)
 - [x] Appears on, with the releases ahead of the related artists, kept for the session (746e54a6)
@@ -337,6 +363,8 @@ macOS (2026-12-15); reports from both are still the most useful help: see "What 
 - [x] Dislike, in the mini player and not the bar (6d076d35, D54)
 - [x] Tempo, pitch and reverb: the dialog, its button, and its entry in the player's ⋮ menus
       (87b5b90b)
+- [x] An equalizer, which the Tauri app never had: sliders or free points over the live spectrum,
+      headphone corrections, in the player's ⋮ menus and Settings › Playback (76ebcd12, D150)
 - [x] Refined past the Tauri bar: a card floating over the page, centred in the window with the
       side panels running under it, its edge in the accent; the cover opens the album; buttons grouped (modes with a dot,
       views in a well, the sound) and the tempo dialog in the ⋮ menu; the saved mark by the title;
@@ -378,6 +406,11 @@ Theater mode opens from the titlebar, as in the Tauri app.
       playlist, Clear queue as an icon, the playing row on a card, "until 5:00 PM" (ebea0a59)
 - [x] Past the Tauri app (D64): block headings, "Playing from" follows an added album, Clear
       added songs or the entire queue with Back to as its undo (9b5c4a62)
+- [x] Past the Tauri app: multi-select, in the side panel, the player's tab and theater: Shift
+      ranges, Select all, Play next, Add to playlist and Remove on the ticked rows, dragging one
+      moves them all, and the ticks follow their songs as the queue plays on or changes (bb9cee1e);
+      ticked neighbours are one shape, there and on album and playlist pages, an action ends the
+      selection, and rows glide to their new places (87940051)
 - [x] Pin to top (the sidebar's playlist pin, in the Tauri app): six, any kind (653883bb)
 - [x] Duplicate prevention (ab807289: `insert_queued` moves a copy waiting in the manual block;
       `prevent_duplicates` also drops copies elsewhere)
@@ -405,6 +438,8 @@ Theater mode opens from the titlebar, as in the Tauri app.
 - [x] Lyric styling, past the Tauri app's Enhanced Lyrics card (D114, D115): the footer's display
       popover with text size, Highlight (Sweep, Word, Line), accent colour and guessed word timing
       for line-synced lyrics (db3b8302)
+- [x] Word animations, glow, intensity, colours and a Crisp highlight, with a sample line, in the
+      footer's popover and in Settings › Playback; the Tauri app's own picks come over (D151)
 - [ ] Changing the Highlight cross-fades the line being sung (it changes at once)
 
 ### Music videos
@@ -412,6 +447,9 @@ Theater mode opens from the titlebar, as in the Tauri app.
 - [x] Stage, classic layout, fullscreen, Song/Video switch, settings (cbb79f3a, 280aa956, 48fae1d0,
       6a2c2f41; D44)
 - [x] Fullscreen is theater mode's cinema (D48)
+- [x] A paused video keeps its picture through a seek and on coming back to the player (70a701979, D44)
+- [x] A video plays through one GPU texture: 9% less work for the main thread, 10 MB less RAM and GPU
+      memory (552d97454, D146)
 
 Windows and macOS are under [Platforms](#platforms).
 
@@ -476,6 +514,7 @@ Windows and macOS are under [Platforms](#platforms).
       Play and Shuffle, copy link, an artists submenu, an album's artist (better than the web,
       D58; feeee7e7)
 - [x] Block artist (68072505)
+- [x] Copy name: title, artists, each artist, album (D154)
 - [ ] Edit scrobble
 - [x] Share (track, card and page menus, one dialog)
 - [x] Add shortcut (every card, page and track menu, D100, a98ffa48)
@@ -515,8 +554,9 @@ Windows and macOS are under [Platforms](#platforms).
       (b0a1861f)
 - [x] Titlebar button with the in-room dot; "joined" and engine notices as toasts (b0a1861f). The
       dot does not ping: a ping redraws the window every frame for as long as the room lasts
-- [ ] Room links from outside (`limusic://listen/...`): needs the URL scheme (a pasted room link
-      already opens from the Ctrl+K palette, D77)
+- [x] Room links from outside (`limusic://listen/...`), an invite page's Open in Limusic: the Windows
+      setup and the .deb and .rpm register them, as the macOS bundle did; an AppImage has them once a
+      launcher tool adds it to the menu, as in the Tauri app
 
 ### Spotify import
 
@@ -562,6 +602,12 @@ Windows and macOS are under [Platforms](#platforms).
 - [x] Review page: queue and submission side by side, filters with counts, numbered lines with an
       edit's changes marked in place, "Worth a look" checks, five seconds to undo a decision,
       combinable reject reasons, keys; opened from Contributing (D93; 4ea6d3cc)
+- [x] Review page: the queue stays where it was scrolled through decisions, polls and a fix; a
+      reported lyric opens again instead of saying another reviewer decided it (26f33117)
+- [x] Hindi, Marathi, Nepali, Punjabi, Gujarati, Bengali, Odia, Tamil, Telugu, Kannada and Malayalam
+      lyrics get a romanized line, for reviewers and in the player (`romanize/indic.rs`, 32139f8e)
+- [x] Contributing draws a skeleton until the service says who is signed in, never the signed-out
+      page (26f33117)
 - [ ] Review page: the blurred cover behind the header the web page has
 
 ### Discord and scrobbling
@@ -606,6 +652,15 @@ Windows and macOS are under [Platforms](#platforms).
 - [x] About: Check for updates, which says "up to date" only after a check answered, and the
       update banner switch (shared with the Tauri app). No beta switch: one channel (D86, 5d3a7e2b)
 - [x] Appearance: Adapt colors to artwork (e81afa66, D75)
+- [x] Appearance: Material You (cdaead08, D130): the preset's palette, reseeded by the accent or the
+      cover; its frame (titlebar and sidebar in one colour, the page a sheet with a rounded corner),
+      solid rounded side panels, pill navigation and a play button that squares off while playing;
+      the Tauri app's choice of it comes over
+- [x] Appearance: Material You's M3 wavy seek line (player bar, mini player, theater; 05c307ce,
+      8054758d), its volume and Settings sliders, switches, the buttons' press morph and outline
+      colour, the shuffle and repeat pills (33be2269), filled inputs and selects, 28 px dialogs,
+      20 px popovers and its Settings rail, cards and tabs (25e265e3). Not ported: the seek line's
+      keyboard focus ring (no slider here takes focus)
 - [x] Appearance: font files, copied into the data folder so the original can move, named by
       the family inside the file (weights of one family join one entry) (0f4ae4a6). No WOFF yet
 - [x] Appearance: Interface scale, the web's stepper, its plus greyed out with the reason where the
@@ -622,7 +677,13 @@ Windows and macOS are under [Platforms](#platforms).
       corrections in Settings; AI rows dropped where YouTube picks, folded behind one line in
       search and other people's playlists (Play leaves them out too), badged everywhere else; an
       AI artist's page offers Not AI and a report form; Mark as AI in track and artist menus
-- [ ] Appearance: matugen, app icon, now-playing pill (lyric styling: see Lyrics, D114)
+- [x] Appearance: the Now playing button's switch, for the queue and the playlist page (766952a0)
+- [x] Appearance: app icon (D147, 276f33b4): one picked in the Tauri app is worn from the first launch.
+      Beyond the Tauri app: any picture format and shape, the Start menu, desktop and pinned taskbar
+      shortcuts on Windows, the launcher on Linux, Wayland windows, the logo in the app, and all of
+      it kept after the app quits; found by Settings' search. Windows and macOS waiting on a
+      tester
+- [ ] Appearance: matugen
 - [ ] Playback: lyric sources, ambient light, Experimental badges
 - [ ] Keyboard focus through rows, presets and dropdowns (the native app is pointer only so far;
       select mode's Space, Escape and Ctrl+A come with it)
@@ -640,6 +701,12 @@ Windows and macOS are under [Platforms](#platforms).
       between devices, the bar as another device's remote, history shared, the share question;
       beyond the web, a computer can enter a code so several computers and phones share one link,
       and an offline device says when it was last seen (D99, 4cde8649)
+- [x] New in the native app: a sleep timer in the player's ⋮ menus, up to two hours or to the end of
+      the song, fading out before it pauses, with a pill counting down in the bar and theater while
+      it runs (D145, #1023; macOS waiting on a tester)
+- [ ] While the bar shows another device, its song has no album, year or artist links: the link
+      sends an id, a title, the artist line, a cover and a length. A song a phone starts on this
+      computer has them, from YouTube's own row
 - [ ] Recent searches and the look shared with linked devices (`link-sync-searches`,
       `link-sync-theme`, Appearance's Match switch)
 - [x] Updater: preview releases on a channel of their own, signed, swapped in beside the binary
@@ -658,5 +725,8 @@ Windows and macOS are under [Platforms](#platforms).
       notifications, menu entries, installer, bundle name) over the alphas' ids; the AppImage
       started without libmpv or on too old a glibc says which package to install instead of
       failing silently, checked on Debian 13 with and without libmpv2
+- [x] New in the native app (D140): on Windows it uninstalls the classic app on its second good
+      start, keeping the profile, launch at login, desktop shortcuts and taskbar pins; proved on
+      every push against the real 1.5.0 setup (be0110ac)
 - [ ] The switch both ways checked on Windows and macOS (classic to native and back), and on Linux
       with a classic package installed

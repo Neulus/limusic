@@ -10,16 +10,16 @@ members = [
     "crates/login",
     "crates/translation-cache",
     "crates/lyric-align", # Fork: on-device lyrics alignment
-    "src-tauri",
 ]
 
 [workspace.package]
-version = "1.5.20"
+# The native app's version (native/Cargo.toml): the engine sends it to lyrics and scrobbling
+# services and writes it into backups. Bump both; native-release.yml refuses a mismatch.
+version = "2.0.0-fork.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-notify = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

@@ -1,5 +1,4 @@
-//! Fork (Neulus/limusic): the engine features this fork adds, started and stopped in one place so
-//! every front-end (the Tauri app, the native one) runs them the same way.
+//! Fork (Neulus/limusic): the engine features this fork adds, started and stopped in one place.
 //!
 //! - [`crate::ai`]: AI lyric translation through the `limusic-ai` sidecar.
 //! - [`crate::recs`]: region fallback and multi-source recommendations.

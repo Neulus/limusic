@@ -115,6 +115,9 @@ pub fn first_size(cx: &App) -> Size<Pixels> {
 /// Draw `window` at the size the screen it is on allows. The mini player keeps its card's size,
 /// so it grows on screen with the zoom instead of losing room inside.
 pub fn apply(window: &mut Window, cx: &mut App) {
+    if super::fork::menubar::is(window, cx) {
+        return; // Fork
+    }
     let z = drawn(window, cx);
     if z == window.zoom() {
         return;

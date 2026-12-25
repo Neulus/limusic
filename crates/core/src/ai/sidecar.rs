@@ -82,8 +82,8 @@ impl Launch {
 const EXE: &str = if cfg!(windows) { "limusic-ai.exe" } else { "limusic-ai" };
 
 /// Where the sidecar is: `LIMUSIC_AI_SIDECAR` (an executable or a `.ts` entry point), else next to
-/// this executable (where Tauri's `externalBin` puts it on every platform, the AppImage included),
-/// else, in debug builds, the compiled one in `src-tauri/binaries/` or `bun sidecar/src/main.ts`.
+/// this executable (where the scripts in `native/packaging/` put it on every platform, the AppImage included),
+/// else, in debug builds, the compiled one in `sidecar/dist/` or `bun sidecar/src/main.ts`.
 pub fn locate() -> Result<Launch, String> {
     if let Some(p) = std::env::var_os("LIMUSIC_AI_SIDECAR").filter(|p| !p.is_empty()) {
         let path = PathBuf::from(p);
@@ -103,7 +103,7 @@ pub fn locate() -> Result<Launch, String> {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let triple = env!("LIMUSIC_TARGET_TRIPLE");
         let ext = if cfg!(windows) { ".exe" } else { "" };
-        let p = manifest.join("../../src-tauri/binaries").join(format!("limusic-ai-{triple}{ext}"));
+        let p = manifest.join("../../sidecar/dist").join(format!("limusic-ai-{triple}{ext}"));
         if p.is_file() {
             return Ok(Launch { program: p, args: Vec::new() });
         }

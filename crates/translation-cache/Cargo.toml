@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "tracing"] }
 tokio = { workspace = true, features = ["net", "signal"] }
-# Same major as src-tauri: two libsqlite3-sys versions cannot coexist in one workspace (`links`).
+# Same major as limusic-core: two libsqlite3-sys versions cannot coexist in one workspace (`links`).
 rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
 serde = { workspace = true }

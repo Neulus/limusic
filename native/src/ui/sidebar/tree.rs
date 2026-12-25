@@ -398,8 +398,8 @@ impl Sidebar {
     /// folder's tile.
     fn songs_in(&mut self, id: &str, d: &Dragged, from: Point<Pixels>, cx: &mut Context<Self>) {
         self.spring = None;
-        let Some(song) = d.songs.first().cloned() else { return };
-        folders::put_songs(&d.songs, id, cx);
+        folders::put_songs(d.songs(), id, cx);
+        let song = d.song.clone();
         self.landing = Some(Landing { id: id.to_owned(), at: Instant::now(), from, song });
         cx.notify();
     }
@@ -563,7 +563,12 @@ impl Sidebar {
                 .flex()
                 .items_center()
                 .gap_2p5()
-                .rounded(crate::theme::radius_lg())
+                // Material You's `a[data-nav-item]` is 18px round (D130).
+                .rounded(if crate::theme::extra(cx).material {
+                    gpui::px(18.)
+                } else {
+                    crate::theme::radius_lg()
+                })
                 .cursor_pointer()
                 .bg(bg)
                 .children(guides(f.nest.depth, cx))

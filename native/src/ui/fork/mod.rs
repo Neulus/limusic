@@ -18,8 +18,6 @@ pub mod menubar;
 pub mod menubar {
     use gpui::{App, Window};
 
-    pub const TITLE_KEY: &str = "menubar_title";
-
     pub fn is(_: &Window, _: &App) -> bool {
         false
     }
@@ -30,6 +28,8 @@ pub mod recs;
 
 use gpui::{App, Window};
 use serde_json::Value;
+
+pub const MENUBAR_TITLE_KEY: &str = "menubar_title";
 
 /// The engine's events the fork's views follow, from the event pump in `ui::open`. One call per
 /// module.

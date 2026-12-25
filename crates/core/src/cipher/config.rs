@@ -33,8 +33,8 @@ const REGISTRY_URLS: [&str; 2] = [
     "https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json",
     "https://raw.githubusercontent.com/MetrolistGroup/faraday/master/registry/player_configs.json",
 ];
-// Stays beside the Tauri app: the release workflows bake the registry snapshot into that path.
-const BUNDLED: &str = include_str!("../../../../src-tauri/cipher_configs.json");
+// Empty in the repo: the release workflows bake a snapshot of the registries into it.
+const BUNDLED: &str = include_str!("../../cipher_configs.json");
 /// Rate-limit for self-heal re-fetches (context/05 §refreshAfterStreamRejection).
 const REFRESH_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 
@@ -68,7 +68,7 @@ struct RawEntry {
 }
 
 /// `sig` must be a single `name(int,int,INPUT)` call and `nClass` a bare identifier. These strings
-/// are spliced into JS that runs in a webview, so a malformed registry entry is a code-injection
+/// are spliced into JS that runs in the cipher's isolate, so a malformed registry entry is a code-injection
 /// vector, not just a broken decipher — validate before it ever reaches [`super::extractor`].
 /// Mirrors Metrolist's `PlayerConfigParser.SIG_RE` / `NCLASS_RE`.
 fn valid_sig(s: &str) -> bool {
@@ -163,13 +163,13 @@ impl PlayerConfigStore {
         self.entries.read().unwrap().get(hash).cloned()
     }
 
-    /// Increments whenever the table changes — the cipher webview watches this to rebuild.
+    /// Increments whenever the table changes : the cipher's isolate watches this to rebuild.
     pub fn config_epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }
 
     /// Re-fetch the registries, at most once per [`REFRESH_COOLDOWN`]. Returns true if the table
-    /// changed (the caller should then rebuild the cipher webview). context/05.
+    /// changed (the caller should then rebuild the cipher's isolate). context/05.
     ///
     /// Two callers, one budget: the self-heal after a deciphered URL was refused, and the
     /// periodic re-check of a player hash the registries had no config for. Both are reacting to
@@ -212,8 +212,8 @@ impl PlayerConfigStore {
             return false;
         }
         // Compare on the keys we actually decipher with: a rotation adds a hash (or changes an
-        // existing hash's expression), and either must rebuild the webview. Counting entries — the
-        // old signal — misses an in-place correction of the current player, which is precisely the
+        // existing hash's expression), and either must rebuild the isolate. Counting entries,
+        // the old signal, misses an in-place correction of the current player, which is precisely the
         // case the self-heal path exists to recover from.
         let changed = {
             let mut entries = self.entries.write().unwrap();
@@ -286,7 +286,7 @@ mod tests {
         let _ = parse_table(BUNDLED); // empty is fine; a parse panic would be a build bug
     }
 
-    /// These strings are spliced into JS in a webview — anything that isn't the exact expected
+    /// These strings are spliced into JS in the cipher's isolate: anything that isn't the exact expected
     /// shape must be dropped rather than executed.
     #[test]
     fn rejects_injection_shaped_entries() {

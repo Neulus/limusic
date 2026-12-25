@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -212,7 +212,7 @@ pub struct SearchPage {
     cols: usize,
     /// The window is `lg`: song rows give their plays a column of their own.
     wide: bool,
-    list: ListState,
+    pub(super) list: ListState,
     shelf_scroll: Vec<ScrollHandle>,
     chip_scroll: ScrollHandle,
     now: Option<String>,
@@ -1434,12 +1434,6 @@ fn tile(
     cover: Option<(Arc<RenderImage>, f32)>,
     cx: &App,
 ) -> Div {
-    static ICON: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
-        Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            include_bytes!("../../../src-tauri/icons/64x64.png").to_vec(),
-        ))
-    });
     let theme = cx.theme();
     let (fg, back) = (theme.foreground, theme.background);
     let mood: gpui::Hsla = hex(&m.color).map(Into::into).unwrap_or(theme.primary);
@@ -1477,7 +1471,7 @@ fn tile(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(img(ImageSource::Image(ICON.clone())).size(px(18.))),
+                .child(img(crate::appicon::logo()).size(px(18.))),
         ),
         Kind::Moods => Some(div().w(px(28.)).h(px(5.)).rounded_full().bg(mood)),
         Kind::Genres => None,

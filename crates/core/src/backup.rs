@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{now_secs, Db};
@@ -31,6 +31,24 @@ pub const FORMAT: &str = "limusic-backup";
 /// empty map and wipe the webview's look with, so it refuses it as too new instead.
 pub const VERSION: u32 = 2;
 pub const AUTO_WEB_PREFS_KEY: &str = "auto_backup_web_prefs";
+
+/// `keys` out of a WebKit localStorage file, as the web app read them back: one SQLite table, its
+/// values UTF-16. Read only, so the webview's own copy is never touched.
+pub fn webkit_storage(file: &Path, keys: &[&str]) -> rusqlite::Result<BTreeMap<String, String>> {
+    let conn = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut stmt = conn.prepare("SELECT value FROM ItemTable WHERE key = ?1")?;
+    let mut out = BTreeMap::new();
+    for key in keys {
+        let value = stmt.query_row([key], |r| r.get::<_, Vec<u8>>(0)).optional()?;
+        let Some(value) = value else { continue };
+        let units: Vec<u16> =
+            value.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        if let Ok(value) = String::from_utf16(&units) {
+            out.insert((*key).to_owned(), value);
+        }
+    }
+    Ok(out)
+}
 
 /// Settings the Tauri app's webview is allowed to read *and write*. Session/auth material
 /// (`session_cookie`, `selected_identity_json`, `data_sync_id`, `account_json`,
@@ -80,7 +98,7 @@ pub const UI_SETTINGS: [&str; 35] = [
 /// carried as `SettingsPart::native`. An allow list like the rest, so a row it adds later is
 /// neither carried nor deleted until it is named here; `native/` has a test that fails on any
 /// `native_` key named in neither this list nor `NATIVE_INTERNAL_KEYS`.
-pub const NATIVE_KEYS: [&str; 67] = [
+pub const NATIVE_KEYS: [&str; 74] = [
     "native_ai_filter",
     "native_ai_marked",
     "native_ai_allowed",
@@ -101,12 +119,16 @@ pub const NATIVE_KEYS: [&str; 67] = [
     "native_open_player_on_play",
     "native_artwork_background",
     "native_blur_playlist_header",
+    "native_now_playing_pill",
     "native_lyrics_size",
     "native_lyrics_romanized",
     "native_lyrics_translated",
     "native_lyrics_fill",
     "native_lyrics_accent",
     "native_lyrics_guess",
+    "native_lyrics_anim",
+    "native_lyrics_anim_strength",
+    "native_lyrics_glow",
     "native_lyrics_editor_speed",
     "native_lyrics_editor_offset",
     "native_lyrics_editor_readings",
@@ -122,6 +144,9 @@ pub const NATIVE_KEYS: [&str; 67] = [
     "native_hide_liked",
     "native_hide_on_repeat",
     "native_sidebar_folders_open",
+    "native_sidebar_order",
+    "native_sidebar_shown",
+    "native_sidebar_hidden",
     "native_theater_lyrics",
     "native_theater_queue",
     "native_theater_clock",
@@ -153,13 +178,15 @@ pub const NATIVE_KEYS: [&str; 67] = [
 /// The native app's rows that are where it got to or a cache, never carried: recent searches and
 /// plays, the last playlist saved to, the queue's remembered pictures, the mood tiles' pictures,
 /// the version it last ran as, the sound output picked, which names this computer's hardware,
-/// which app takes the classic app's launches and from where (D119), a path on this computer, and
-/// when it took over the Tauri app's look on this profile (D120), and when the AI filter last
-/// checked its lists.
-pub const NATIVE_INTERNAL_KEYS: [&str; 11] = [
+/// which app takes the classic app's launches and from where (D119), a path on this computer,
+/// whether it ran well enough here to retire the classic app (Windows), when it took over the
+/// Tauri app's look on this profile (D120), when the AI filter last checked its lists, and which
+/// picked app icon this computer's shortcuts were given.
+pub const NATIVE_INTERNAL_KEYS: [&str; 14] = [
     "native_ai_checked_at",
     "native_front",
     "native_exe",
+    "native_ran",
     "native_recents",
     "native_recent_searches",
     "native_last_playlist",
@@ -168,6 +195,8 @@ pub const NATIVE_INTERNAL_KEYS: [&str; 11] = [
     "native_last_version",
     "native_audio_device",
     "native_classic_carried",
+    "native_classic_lyrics_carried",
+    "native_app_icon_worn",
 ];
 
 /// The five things the dialog offers, in its order. These strings cross the Tauri boundary, so the
@@ -176,9 +205,11 @@ pub const KINDS: [&str; 5] = ["settings", "playlists", "history", "connections",
 
 /// Settings rows that are a preference but that only Rust writes, so `UI_SETTINGS` does not name
 /// them: the Shortcuts, the blocked artists, the local folders, where the mini player sits, the
-/// Listen Together options and the karaoke setup.
-const PREFERENCE_KEYS: [&str; 10] = [
+/// Listen Together options, the equalizer and its presets, and the karaoke setup.
+const PREFERENCE_KEYS: [&str; 12] = [
     "global_hotkeys",
+    "equalizer",
+    "equalizer_presets",
     "blocked_artists",
     "local_folders",
     "mini_compact",

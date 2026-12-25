@@ -157,7 +157,7 @@ fn options(
         // The card rounds its own corners.
         window_background: WindowBackgroundAppearance::Transparent,
         window_decorations: Some(WindowDecorations::Client),
-        app_id: Some("limusic-native".into()),
+        app_id: Some(crate::APP_ID.into()),
         // The widget is almost never the focused window: no 30 fps cap (D101).
         inactive_frame_interval: None,
         ..Default::default()
@@ -208,6 +208,7 @@ fn build(models: Models, zoom: f32) -> impl FnOnce(&mut Window, &mut App) -> Ent
         });
         #[cfg(windows)]
         no_border(window);
+        crate::appicon::dress(window);
         // Fork: Liquid Glass under the card, cut to its corners. After the zoom, which sizes them.
         super::fork::glass::adopt(super::fork::glass::Kind::Mini, window, cx);
         cx.new(|cx| MiniPlayer::new(models, window, cx))
@@ -319,7 +320,8 @@ fn line_at(lines: &[LyricLine], ms: f64) -> isize {
     at
 }
 
-fn fraction(p: &Playback) -> f32 {
+// Fork: `pub(super)`
+pub(super) fn fraction(p: &Playback) -> f32 {
     if p.duration > 0. {
         (p.position / p.duration).clamp(0., 1.) as f32
     } else {
@@ -487,6 +489,8 @@ pub struct MiniPlayer {
     models: Models,
     seek: Entity<SliderState>,
     volume: Entity<SliderState>,
+    /// Material You's seek line (D130), over the cover.
+    wave: Entity<super::wave::Wave>,
     /// A thumb is held: position ticks leave it alone until it is let go.
     seeking: bool,
     volume_held: bool,
@@ -585,11 +589,21 @@ impl MiniPlayer {
             }
         })
         .detach();
+        let wave = cx.new(|cx| {
+            super::wave::Wave::new(
+                models.playback.clone(),
+                seek.clone(),
+                super::wave::BAR,
+                true,
+                cx,
+            )
+        });
         MiniPlayer {
             state: nav::state(cx),
             models,
             seek,
             volume,
+            wave,
             seeking: false,
             volume_held: false,
             volume_hover: false,
@@ -743,7 +757,7 @@ impl MiniPlayer {
                             .font_weight(FontWeight::BOLD)
                             .text_size(px(14.))
                             .line_height(relative(1.375))
-                            .text_color(motion::mix(muted, fg, on))
+                            .text_color(super::lyrics::line_ink(muted, on, &self.state.db, cx))
                             .opacity(motion::lerp(rest, 1., on))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1102,7 +1116,6 @@ impl Render for MiniPlayer {
             }
         } else {
             let art_tint = Tint::art();
-            let on_art = gpui::white().opacity(0.35);
             // Enough shade to keep white text readable over a bright cover, following the fade so
             // it never draws an edge of its own. Two pieces: GPUI's gradients take two stops.
             let (dark, half) = (gpui::black().opacity(0.72), gpui::black().opacity(0.58));
@@ -1176,8 +1189,7 @@ impl Render for MiniPlayer {
                             false,
                             self.volume_held,
                             true,
-                            primary,
-                            on_art,
+                            Some(cx.theme().primary),
                             cx,
                         )),
                 )
@@ -1243,6 +1255,10 @@ impl Render for MiniPlayer {
                 ))
                 .child(if live {
                     live_badge(cx).into_any_element()
+                } else if theme::extra(cx).material {
+                    gpui::AnyView::from(self.wave.clone())
+                        .cached(gpui::StyleRefinement::default().flex_1().min_w_0().h(px(16.)))
+                        .into_any_element()
                 } else {
                     range_in(
                         "mini-seek",
@@ -1250,11 +1266,9 @@ impl Render for MiniPlayer {
                         !can_seek,
                         self.seeking,
                         true,
-                        primary,
-                        on_art,
+                        Some(primary),
                         cx,
                     )
-                    .into_any_element()
                 })
                 .child(square(
                     "mini-next",

@@ -1518,8 +1518,6 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
 dependencies = [
  "bitflags 2.13.0",
  "fontdb",
@@ -3065,8 +3063,6 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3e9ae5237737cfd110d0ff513fcd9c20f97d98ebabd0a73164068177f0aca4f"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3217,6 +3213,7 @@ dependencies = [
  "taffy",
  "thiserror 2.0.21",
  "ttf-parser",
+ "unicode-bidi",
  "unicode-segmentation",
  "url",
  "usvg 0.46.0",
@@ -4394,7 +4391,7 @@ dependencies = [
 
 [[package]]
 name = "innertube"
-version = "1.5.20"
+version = "2.0.0-fork.2"
 dependencies = [
  "base64",
  "futures-util",
@@ -4643,7 +4640,7 @@ dependencies = [
 
 [[package]]
 name = "karaoke"
-version = "1.5.20"
+version = "2.0.0-fork.2"
 dependencies = [
  "anyhow",
  "flacenc",
@@ -4869,7 +4866,7 @@ dependencies = [
 
 [[package]]
 name = "limusic-core"
-version = "1.5.20"
+version = "2.0.0-fork.2"
 dependencies = [
  "any_ascii",
  "base64",
@@ -4877,6 +4874,7 @@ dependencies = [
  "deno_core",
  "dirs 6.0.0",
  "discord-rich-presence",
+ "flate2",
  "futures-util",
  "gethostname",
  "http-body-util",
@@ -4924,6 +4922,7 @@ dependencies = [
  "auto-launch",
  "base64",
  "chrono",
+ "cosmic-text",
  "dirs 6.0.0",
  "embed-resource",
  "flate2",
@@ -4932,7 +4931,9 @@ dependencies = [
  "gpui-base",
  "gpui-component",
  "gpui-fast",
+ "gpui-fast-apple",
  "gpui-fast-platform",
+ "gpui-fast-windows",
  "gpui-pre-http-client",
  "image",
  "innertube",
@@ -4947,6 +4948,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "player",
  "raw-window-handle",
+ "rust-i18n",
  "semver 1.0.28",
  "serde_json",
  "tar",
@@ -5245,7 +5247,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "listen-protocol"
-version = "1.5.20"
+version = "2.0.0-fork.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -5399,7 +5401,7 @@ dependencies = [
 
 [[package]]
 name = "lyric-align"
-version = "1.5.20"
+version = "2.0.0-fork.2"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -6841,7 +6843,7 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 
 [[package]]
 name = "player"
-version = "1.5.20"
+version = "2.0.0-fork.2"
 dependencies = [
  "anyhow",
  "libc",
@@ -8624,8 +8626,6 @@ dependencies = [
 [[package]]
 name = "souvlaki"
 version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5855c8f31521af07d896b852eaa9eca974ddd3211fc2ae292e58dda8eb129bc8"
 dependencies = [
  "base64",
  "block",

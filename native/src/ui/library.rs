@@ -30,10 +30,12 @@ use super::hover::{self, Draw};
 use super::nav::{self, fetch};
 use super::stats::Dates;
 use super::tracks::{self, Hi, RowOpts};
-use super::widgets::{button, cover, cover_src, error_state, ghost, icon, icon_button, icon_tab};
+use super::widgets::{
+    button, cover, cover_for, cover_src, error_state, ghost, icon, icon_button, icon_tab,
+};
 use super::{cards, motion, rating, room, skeleton, toast};
 use crate::i18n::{t, tf};
-use crate::model::{hidden, Library};
+use crate::model::{hidden, Library, LOCAL_MUSIC, YOUR_SONGS, YOUR_UPLOADS};
 use crate::theme;
 
 /// YouTube's own Library ▸ Songs (despite the name) and Uploads ▸ Songs. Both browse like a
@@ -393,7 +395,7 @@ pub struct LibraryPage {
     repeat_cover: Option<String>,
     dates: Dates,
     rows: Vec<Row>,
-    list: ListState,
+    pub(super) list: ListState,
     /// The overview's shelves' scroll, by `Shelf`.
     shelves: Vec<ScrollHandle>,
     /// The grid's cards and the key their ids are made from, as last laid out, and how many fit
@@ -959,16 +961,14 @@ impl LibraryPage {
         self.rescan(cx);
     }
 
-    /// What the tab's play buttons play. The names are the words the web UI hands the engine, which
-    /// "Playing from" shows; the queue is shared between the two apps.
-    // shortcut: those names are English in both apps; translate them once, engine side.
+    /// What the tab's play buttons play, and the name the engine keeps for it.
     fn source(&self) -> Source {
         match self.tab {
-            Tab::Local => (self.local.songs.clone(), None, "Local music".into(), None),
+            Tab::Local => (self.local.songs.clone(), None, LOCAL_MUSIC.into(), None),
             Tab::Uploads => {
-                (self.uploads.items.clone(), None, "Your uploads".into(), self.uploads.more.clone())
+                (self.uploads.items.clone(), None, YOUR_UPLOADS.into(), self.uploads.more.clone())
             }
-            _ => (self.songs.items.clone(), None, "Your songs".into(), self.songs.more.clone()),
+            _ => (self.songs.items.clone(), None, YOUR_SONGS.into(), self.songs.more.clone()),
         }
     }
 
@@ -2049,12 +2049,13 @@ fn mosaic(songs: &[SongItem], icon_name: &str, cx: &App) -> AnyElement {
             div()
                 .size(px(side))
                 .flex_none()
-                .flex()
-                .flex_wrap()
+                // Not a wrap: scaled, two tiles can round to a pixel more than the square.
+                .grid()
+                .grid_cols(2)
                 .rounded(r)
                 .shadow_lg()
                 .children(four.iter().enumerate().filter_map(|(i, s)| {
-                    let tile = img(cover_src(s, 400)?)
+                    let tile = img(cover_for(s, 400, side / 2., side / 2.)?)
                         .size(px(side / 2.))
                         .object_fit(gpui::ObjectFit::Cover)
                         .with_fallback(move || div().size_full().bg(muted).into_any_element());

@@ -26,6 +26,7 @@ mod devices;
 mod editor;
 mod effects;
 mod episode;
+mod equalizer;
 mod folders;
 pub(crate) mod fork; // Fork (Neulus/limusic): the fork's screens, ui/src/lib/fork's counterpart
 mod grid;
@@ -51,6 +52,7 @@ mod queue;
 mod rating;
 mod review;
 mod room;
+mod scrollbar;
 mod search;
 mod select;
 mod settings;
@@ -59,6 +61,7 @@ mod shortcuts;
 mod sidebar;
 mod skeleton;
 mod sky;
+mod sleep;
 mod sort;
 mod stats;
 mod suggest;
@@ -70,6 +73,7 @@ mod topbar;
 mod tracks;
 mod updates;
 mod video;
+mod wave;
 mod widgets;
 mod zoom;
 
@@ -163,8 +167,10 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
     let account = account::init(cx);
     together::init(cx);
     devices::init(cx);
+    sleep::init(cx);
     output::init(&state, cx);
     episode::init(&state, cx);
+    equalizer::init(cx);
     karaoke::init(&state, cx);
     topbar::init(&state, cx);
     updates::init(&state, cx);
@@ -199,6 +205,13 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
         wait_for_tray(cx);
     } else {
         let window = main_window(models, bounds, video, cx).expect("could not open the window");
+        // In every log, for a report that says the app is slow to open.
+        let _ = window.update(cx, |_, window, _| {
+            window.on_next_frame(|_, _| {
+                let ms = crate::uptime().map(|t| t.as_millis() as u64);
+                tracing::info!(ms, "window up");
+            })
+        });
         first_shown(window, cx);
     }
 
@@ -221,6 +234,7 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
     let st = state.clone();
     cx.on_app_quit(move |_| {
         st.flush_position();
+        limusic_core::fork::shutdown(); // Fork
         async {}
     })
     .detach();
@@ -240,7 +254,7 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
                 Msg::Restart => cx.restart(),
                 Msg::TrayMenu => crate::tray::sync(),
                 #[cfg(target_os = "macos")]
-                Msg::StatusItem(button) => fork::menubar::on_status_item(button, cx), // Fork
+                Msg::StatusItem(state) => fork::menubar::on_status_item(state, cx), // Fork
                 Msg::Event(name, json) => {
                     let v: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
                     playback.update(cx, |p, cx| {
@@ -290,6 +304,7 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
                     settings::scrobbling_event(&name, &v, cx);
                     together::on_event(&name, &v, cx);
                     devices::on_event(&name, &v, cx);
+                    sleep::on_event(&name, &v, cx);
                     fork::on_event(&name, &v, cx); // Fork: AI translation, lyrics timing
                     output::on_event(&name, cx);
                     karaoke::on_event(&name, &v, cx);
@@ -398,7 +413,7 @@ fn main_window(
         } else {
             gpui::WindowDecorations::Client
         }),
-        app_id: Some("limusic-native".into()),
+        app_id: Some(crate::APP_ID.into()),
         // The app's hard floor (#703), in the window's own pixels: the zoom grows it on screen.
         window_min_size: Some(zoom::FLOOR),
         // GPUI caps an unfocused window at 30 fps; lyrics and video watched beside another app
@@ -415,6 +430,7 @@ fn main_window(
         // Every main window, since the tray and the mini player build it again.
         #[cfg(windows)]
         crate::taskbar::attach(window, nav::state(cx));
+        crate::appicon::dress(window);
         // ✕ from the desktop (a WM shortcut, a compositor's own frame).
         window.on_window_should_close(cx, |window, cx| {
             close_main(window, cx);
@@ -545,13 +561,15 @@ pub(crate) fn show_main(cx: &mut App) {
 
 /// A link handed in from outside (#348), the window's answer to the Tauri app's `open-link`
 /// (`LinkDialog.svelte`'s `fromArgs`): show the window, then open what the arguments carry the way
-/// the titlebar's field and the palette open a pasted one. Nothing to open, or no link among them,
-/// says so as a paste does.
+/// the titlebar's field and the palette open a pasted one, the palette asking what to do with a
+/// song while there is a queue. Nothing to open, or no link among them, says so as a paste does.
 fn open_link_args(args: Vec<String>, cx: &mut App) {
     show_main(cx);
     let Some(window) = cx.global::<Main>().window else { return };
+    // Not the typed handle: its `update` holds the kit's `Root`, which opening a dialog needs.
+    let window = gpui::AnyWindowHandle::from(window);
     let _ = window.update(cx, |_, window, cx| match palette::launch(&args) {
-        palette::Launch::Open(link) => palette::open_link(link, window, cx),
+        palette::Launch::Open(text, link) => palette::hand_in(&text, link, window, cx),
         palette::Launch::Invalid => toast::error(cx, t("dialogs.link.invalid_link")),
         palette::Launch::Nothing => {}
     });
@@ -645,6 +663,17 @@ fn open_settings_on(
     }
 }
 
+/// Customize sidebar from Settings, which closes: it would cover the sidebar the changes show in.
+pub(super) fn customize_sidebar(window: &mut Window, cx: &mut App) {
+    use gpui_component::WindowExt as _;
+    let shell = cx.try_global::<Main>().and_then(|m| m._shell.as_ref()).map(|(s, _)| s.clone());
+    if let Some(shell) = shell {
+        let sidebar = shell.read(cx).sidebar.clone();
+        window.close_dialog(cx);
+        sidebar::customize::open(sidebar, window, cx);
+    }
+}
+
 /// The engine's state as the window sees it, kept current by the event pump in [`open`].
 #[derive(Clone)]
 pub struct Models {
@@ -726,6 +755,9 @@ pub struct Panels {
     /// A playlist's header shows its cover blurred (`appearance.blurPlaylistHeader`, #461). Not the
     /// player's, but read where the rest are: the page reads it in render.
     pub blur_header: bool,
+    /// The way back to a playing row that scrolled away, on a page and in the queue
+    /// (`appearance.nowPlayingPill`).
+    pub now_pill: bool,
 }
 
 impl Default for Panels {
@@ -752,6 +784,7 @@ impl Default for Panels {
             open_on_play: true,
             artwork_bg: true,
             blur_header: false,
+            now_pill: true,
         }
     }
 }
@@ -773,6 +806,7 @@ impl Panels {
             open_on_play: db.get_setting(now::OPEN_ON_PLAY_KEY).as_deref() != Some("0"),
             artwork_bg: db.get_setting(now::ARTWORK_BG_KEY).as_deref() != Some("0"),
             blur_header: db.get_setting(detail::BLUR_HEADER_KEY).as_deref() == Some("1"),
+            now_pill: db.get_setting(detail::NOW_PILL_KEY).as_deref() != Some("0"),
             ..Default::default()
         }
     }
@@ -929,6 +963,8 @@ pub struct Shell {
     in_room: bool,
     /// The account the pages were made for (`account::Account::epoch`).
     epoch: u32,
+    /// The page the scrollbar is over, its list, and how far down that was when last seen.
+    scrolled: Option<(gpui::EntityId, gpui::ListState, gpui::Pixels)>,
     /// The song whose cover the theme's colours were last read from, while they follow it.
     art_for: Option<(String, Option<String>)>,
     /// Held, not detached: a rebuild replaces this Shell in place and drops the old ones.
@@ -1044,10 +1080,21 @@ impl Shell {
         });
         let me = cx.entity().downgrade();
         let sidebar = cx.new(|cx| sidebar::Sidebar::new(models.clone(), me, cx));
-        let mut subs = vec![cx.observe(&panels, |this, _, cx| {
+        // The page's scrollbar is this view's, so a drag redraws this one: the page is cached and
+        // draws again only when told.
+        let dragged = cx.observe_self(|this, cx| {
+            let Some((page, list, seen)) = &mut this.scrolled else { return };
+            let at = list.scroll_px_offset_for_scrollbar().y;
+            if std::mem::replace(seen, at) != at {
+                gpui::App::notify(cx, *page);
+            }
+        });
+        let mut subs = vec![dragged];
+        subs.push(cx.observe_in(&panels, window, |this, _, window, cx| {
+            covers::moved(window, cx);
             this.want_lyrics(cx);
             cx.notify();
-        })];
+        }));
         // Moved to another screen: the zoom it draws at is the largest that screen fits, up to the
         // one chosen (nothing while that stays the same).
         subs.push(
@@ -1058,6 +1105,7 @@ impl Shell {
             if this.panels.read(cx).theater {
                 theater::set_open(false, window, cx);
             }
+            covers::moved(window, cx);
             this.show_page(window, cx)
         }));
         subs.push(cx.observe(&videos, |_, _, cx| cx.notify()));
@@ -1159,6 +1207,7 @@ impl Shell {
             showing,
             in_room,
             epoch,
+            scrolled: None,
             art_for: None,
             _subs: subs,
         };
@@ -1482,6 +1531,8 @@ impl Shell {
     ) -> gpui::Div {
         let theme = cx.theme();
         let fill = StyleRefinement::default().flex_1().min_h_0().flex().flex_col();
+        // Material You's panel is a solid sheet rounded on its open side, with no rule.
+        let material = crate::theme::extra(cx).material;
         div()
             // The page goes on under a panel: without this, the cards and rows the panel covers
             // still take the pointer's hovers, and the hover layer draws them unseen.
@@ -1489,8 +1540,9 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .bg(crate::theme::extra(cx).card.opacity(0.95))
-            .border_l_1()
+            .bg(crate::theme::extra(cx).card.opacity(if material { 1. } else { 0.95 }))
+            .when(material, |d| d.rounded_l(px(SHEET_R)))
+            .when(!material, |d| d.border_l_1())
             .border_color(theme.border)
             .shadow_2xl()
             .child(
@@ -1502,7 +1554,7 @@ impl Shell {
                     .px_4()
                     .py_3()
                     .border_b_1()
-                    .border_color(theme.border)
+                    .border_color(theme.border.opacity(if material { 0.45 } else { 1. }))
                     .child(
                         div()
                             .font_family(crate::theme::heading())
@@ -1523,6 +1575,9 @@ impl Render for Shell {
         let theme = cx.theme();
         let (bg, fg) = (theme.background, theme.foreground);
         let muted = theme.muted_foreground;
+        // Material You sets the page in a frame of the sidebar's colour (`.theme-material`).
+        let material = crate::theme::extra(cx).material;
+        let frame = if material { theme.sidebar } else { bg };
         let fill = || StyleRefinement::default().flex_1().min_w_0().min_h_0().flex().flex_col();
         let playing = self.showing.is_some();
         let p = self.panels.read(cx);
@@ -1597,10 +1652,14 @@ impl Render for Shell {
         let np_view = (np > 0.)
             .then(|| now::view(&self.now, &self.np_column, &self.room, &self.panels, window, cx));
         self.video(np, false, window, cx);
-        // An album's or playlist's selection bar, above the hover layer like Home's way up.
-        let select_bar = match (&page, &self.detail) {
-            (Page::Album(_) | Page::Playlist(_), Some(d)) => Some(d.read(cx).select_bar.clone()),
-            _ => None,
+        // An album's or playlist's selection bar and its way back to the playing row, above the hover
+        // layer like Home's way up.
+        let (select_bar, now_pill) = match (&page, &self.detail) {
+            (Page::Album(_) | Page::Playlist(_), Some(d)) => {
+                let d = d.read(cx);
+                (Some(d.select_bar.clone()), Some(d.now_pill.clone()))
+            }
+            _ => (None, None),
         };
         // A playlist's suggestions dock, above the hover layer as well.
         let dock = match (&page, &self.detail) {
@@ -1633,6 +1692,33 @@ impl Render for Shell {
 
             _ => AnyView::from(self.home.clone()),
         };
+        // The page's list for its scrollbar; the editor, the review and the team page have their own
+        // panes.
+        let page_list = match &page {
+            Page::Home => Some(self.home.read(cx).list.clone()),
+            Page::Search => Some(self.search.read(cx).list.clone()),
+            Page::Library => Some(self.library.read(cx).list.clone()),
+            Page::History => Some(self.history.read(cx).list.clone()),
+            Page::Stats => Some(self.stats.read(cx).list.clone()),
+            Page::Album(_) | Page::Artist(_) | Page::Playlist(_) => {
+                self.detail.as_ref().map(|d| d.read(cx).list.clone())
+            }
+            Page::Grid { .. } => self.grid.as_ref().map(|g| g.read(cx).list.clone()),
+            Page::Folder(_) => self.folder.as_ref().map(|f| f.read(cx).list.clone()),
+            Page::Editor(_) | Page::Review | Page::Team => None,
+        };
+        self.scrolled = page_list.map(|list| {
+            let at = list.scroll_px_offset_for_scrollbar().y;
+            (page_view.entity_id(), list, at)
+        });
+        let scrollbar = self.scrolled.as_ref().filter(|_| np < 1.).map(|(page, list, _)| {
+            let (w, x0) = (f32::from(window.viewport_size().width), sidebar::width(window));
+            // Where the side panels start, and the card only where it reaches the bar.
+            let x1 = x0 + detail::page_width(window, cx);
+            let track = f32::from(gpui_component::scroll::Scrollbar::width());
+            let foot = if playing { bar::under_card(x1 - track, x1, window, cx) } else { 0. };
+            scrollbar::over(list, w - x1, foot).id(("page-scrollbar", *page))
+        });
 
         // The side panels slide 32px in from the right as they fade (`fly x: 32`), and back out.
         let q = motion::follow("queue-panel", show_queue, normal, enter.clone(), false, window, cx);
@@ -1720,6 +1806,7 @@ impl Render for Shell {
             .relative()
             .flex()
             .flex_col()
+            .when(material, |d| d.bg(bg).rounded_tl(px(SHEET_R)))
             .map(|d| fork::glass::page(d, cx)) // Fork: Liquid Glass's inset page
             .child({
                 let origin = cx.global::<Ui>().hover.read(cx).origin.clone();
@@ -1760,6 +1847,7 @@ impl Render for Shell {
             })
             // Hovers over the page, under everything that covers it (D24).
             .when(np < 1., |d| d.child(hover::layer(&cx.global::<Ui>().hover)))
+            .children(scrollbar)
             .when(np < 1. && page == Page::Home, |d| {
                 d.child(AnyView::from(self.home.read(cx).up.clone()))
             })
@@ -1767,6 +1855,7 @@ impl Render for Shell {
                 d.child(div().absolute().size_0().child(AnyView::from(self.playhead.clone())))
             })
             .when_some(select_bar.filter(|_| np < 1.), |d, bar| d.child(AnyView::from(bar)))
+            .when_some(now_pill.filter(|_| np < 1.), |d, pill| d.child(AnyView::from(pill)))
             .when_some(dock.filter(|_| np < 1.), |d, dock| d.child(AnyView::from(dock)))
             .when(np > 0., |d| {
                 d.child(
@@ -1816,9 +1905,10 @@ impl Render for Shell {
                         .children(lyrics_panel)
                         .children(queue_panel),
                 )
-            });
+            })
+            .when(material, |d| d.child(sheet_corner(frame)));
 
-        self.root(fork::glass::frame(bg, cx), fg, cx) // Fork: clear on Liquid Glass
+        self.root(fork::glass::frame(frame, cx), fg, cx) // Fork: clear on Liquid Glass
             .child(crate::probe::mark())
             .child(titlebar)
             .child(
@@ -1862,6 +1952,38 @@ impl Render for Shell {
             .child(AnyView::from(self.autoscroll.clone()))
             .child(crate::probe::end())
     }
+}
+
+/// The corner of Material You's page sheet.
+const SHEET_R: f32 = 24.;
+
+/// Material You's page sheet: its top-left corner cut round in the frame's colour, over whatever
+/// the page paints there (a header's wash, Home's light). The sheet's own rounding clips nothing.
+fn sheet_corner(frame: gpui::Hsla) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            let at = |x: f32, y: f32| gpui::point(b.origin.x + px(x), b.origin.y + px(y));
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(at(0., 0.));
+            path.line_to(at(SHEET_R, 0.));
+            path.arc_to(
+                gpui::point(px(SHEET_R), px(SHEET_R)),
+                px(0.),
+                false,
+                false,
+                at(0., SHEET_R),
+            );
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, frame);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size(px(SHEET_R))
 }
 
 #[cfg(test)]

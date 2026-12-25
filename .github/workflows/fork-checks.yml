@@ -1,8 +1,8 @@
 name: Fork checks
 
 # Neulus/limusic only: the parts upstream's checks.yml doesn't know about. Rust (crates/
-# translation-cache, crates/core/src/{ai,align,downloads,recs}) and the UI are already covered there by
-# `cargo test --all` and `pnpm check`/`pnpm test`; this adds the Bun sidecar.
+# translation-cache, crates/core/src/{ai,align,downloads,recs}) is already covered there by `cargo test --all`; this adds
+# the Bun sidecar.
 on:
   push:
     branches: [master, dev, gpui]
@@ -44,7 +44,7 @@ jobs:
       - name: Smoke the compiled sidecar
         run: |
           set -euo pipefail
-          BIN="$(ls ../src-tauri/binaries/limusic-ai-*)"
+          BIN="$(ls dist/limusic-ai-*)"
           DATA="$(mktemp -d)"
           OUT="$(printf '%s\n' '{"id":1,"method":"hello","params":{}}' '{"id":2,"method":"shutdown","params":{}}' \
             | "$BIN" --data-dir "$DATA")"

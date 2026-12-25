@@ -6,26 +6,24 @@
 //! fetched into the aligner's own folder; CoreML, which compiles the model on load, is the
 //! fallback.
 
-use crate::host::App;
 use karaoke::runtime::{RuntimeReady, Unavailable};
 use karaoke::runtime_pkg::{self, ArchiveKind, Part};
 use std::path::{Path, PathBuf};
 
 /// The runtime, downloading it first if it isn't installed. Blocking: run on the worker thread.
 pub fn ensure(
-    app: &App,
     cancel: &karaoke::download::Cancel,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<RuntimeReady, String> {
     let models = super::models().ok_or("the aligner is not set up")?;
-    match crate::karaoke_runtime::ensure(app, models) {
+    match crate::karaoke_runtime::ensure(models) {
         Ok(rt) => return Ok(rt),
         Err(Unavailable::NotInstalled(_) | Unavailable::Corrupt(_)) => {}
         Err(e) => return Err(e.to_string()),
     }
     let pkg = runtime_pkg::current().ok_or("ONNX Runtime is not available for this platform")?;
     install(pkg.parts, models.runtime_dir(), cancel, progress)?;
-    crate::karaoke_runtime::ensure(app, models).map_err(|e| e.to_string())
+    crate::karaoke_runtime::ensure(models).map_err(|e| e.to_string())
 }
 
 /// Whether the runtime files are in place (cheap: sizes, no hashing).

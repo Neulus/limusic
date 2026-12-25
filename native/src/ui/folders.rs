@@ -834,7 +834,7 @@ pub struct FolderPage {
     width: f32,
     /// When the page opened, so its rows of cards arrive as Home's shelves do.
     opened: Instant,
-    list: ListState,
+    pub(super) list: ListState,
     _subs: Vec<Subscription>,
 }
 
@@ -1601,7 +1601,7 @@ fn folder_surface(face: Stateful<Div>, s: &Sub) -> Stateful<Div> {
             move_to(&d.what, Some(&into), cx);
         }
     })
-    .on_drop(move |d: &Dragged, _, cx| put_songs(&d.songs, &songs_into, cx))
+    .on_drop(move |d: &Dragged, _, cx| put_songs(d.songs(), &songs_into, cx))
     .on_drag(moved, |d, grab, _, cx| cx.new(|_| queue::Ghost { song: d.card.clone(), grab }))
 }
 

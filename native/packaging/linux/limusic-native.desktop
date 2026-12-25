@@ -1,10 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Limusic Beta
+Name=Limusic
 GenericName=Music Player
-Comment=The new Limusic, in beta
-Exec=limusic-native
+Comment=Desktop YouTube Music client
+Exec=limusic-native %u
 Icon=limusic-native
 Terminal=false
 Categories=AudioVideo;Audio;Player;
+MimeType=x-scheme-handler/limusic;
 StartupWMClass=limusic-native

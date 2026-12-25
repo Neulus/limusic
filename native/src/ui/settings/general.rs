@@ -38,9 +38,9 @@ impl Settings {
         }
         // Fork
         if cfg!(target_os = "macos") {
-            use super::super::fork::menubar;
+            use super::super::fork::{menubar, MENUBAR_TITLE_KEY};
             system.push(Row::fork("menubar.title", "menubar.title_hint").control(self.flag(
-                menubar::TITLE_KEY,
+                MENUBAR_TITLE_KEY,
                 false,
                 cx,
                 |_, _, cx| menubar::retitle(cx),
@@ -393,6 +393,8 @@ impl Settings {
         let name = self.rpc_name.read(cx).value().to_string();
         self.rpc_name = fresh("settings.discord.app_name_placeholder", name, window, cx);
         self.look.relabel(window, cx);
+        // Its sample line is words of the old language.
+        self.lyrics_look = None;
         self.subscribe_inputs(cx);
     }
 }

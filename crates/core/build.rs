@@ -1,12 +1,12 @@
 fn main() {
-    // Fork: the AI sidecar's file name in `src-tauri/binaries/` (ai/sidecar.rs, debug builds).
+    // Fork: the AI sidecar's file name in `sidecar/dist/` (ai/sidecar.rs, debug builds).
     println!("cargo:rustc-env=LIMUSIC_TARGET_TRIPLE={}", std::env::var("TARGET").unwrap());
-    // Last.fm API credentials live in a gitignored `src-tauri/lastfm.keys` (the repo is public, they
+    // Last.fm API credentials live in a gitignored `lastfm.keys` beside this file (the repo is public, they
     // must never be tracked; the release workflows write the file there from secrets). Format:
     // `LIMUSIC_LASTFM_API_KEY=…` and `LIMUSIC_LASTFM_API_SECRET=…`, one per line. Exported as
     // compile-time env for `option_env!` in lastfm.rs; a missing file just means the scrobbler
     // reports "not configured".
-    const KEYS: &str = "../../src-tauri/lastfm.keys";
+    const KEYS: &str = "lastfm.keys";
     println!("cargo:rerun-if-changed={KEYS}");
     if let Ok(keys) = std::fs::read_to_string(KEYS) {
         for line in keys.lines() {

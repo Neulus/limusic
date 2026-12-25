@@ -18,6 +18,7 @@ pub mod devicelink;
 pub mod diagnostics;
 pub mod discord;
 pub mod downloads; // Fork: song downloads + auto-download
+pub mod equalizer;
 pub mod folders;
 pub mod fork;
 pub mod home_layout;

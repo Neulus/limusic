@@ -9,6 +9,7 @@ use gpui_component::slider::{SliderEvent, SliderState};
 use gpui_component::ActiveTheme as _;
 use limusic_core::state::AppState;
 
+use super::super::lyrics::Look;
 use super::super::{nav, toast, widgets};
 use super::rows::{self, Row, Section};
 use super::{redraw, Settings};
@@ -40,8 +41,7 @@ impl Settings {
                     .hint("settings.playback.blocked_artists_hint")
                     .below(self.blocked_list(cx))],
             ),
-            // No Enhanced Lyrics card and no whole-line switch: how the sung line lights up is the
-            // lyrics footer's display popover, where the lyrics behind it show each pick (D115).
+            self.lyrics_look(window, cx),
             Section::new(
                 "settings.sections.lyrics",
                 vec![
@@ -63,6 +63,24 @@ impl Settings {
         ]
     }
 
+    /// How lyrics look: the panel behind the lyrics footer's button, here too because a button in a
+    /// footer is easy to miss (D151).
+    fn lyrics_look(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Section {
+        let state = self.state.clone();
+        let look = self
+            .lyrics_look
+            .get_or_insert_with(|| cx.new(|cx| Look::new(state, false, window, cx)))
+            .clone();
+        Section::bare(rows::place(
+            "lyrics.display".into(),
+            div()
+                .child(rows::label(t("lyrics.display"), cx))
+                .child(rows::card(vec![look.into_any_element()], cx)),
+            &self.places,
+            &self.scroll,
+        ))
+    }
+
     // shortcut: no "paused in a Listen Together room" or "while you edit lyrics" crossfade hints:
     // native has neither feature yet.
     fn audio(&self, cx: &mut Context<Self>) -> Vec<Row> {
@@ -81,6 +99,14 @@ impl Settings {
             Row::new("settings.playback.audio_quality")
                 .hint("settings.playback.audio_quality_hint")
                 .control(quality),
+            Row::new("dialogs.equalizer.title").hint("settings.playback.equalizer_hint").control(
+                widgets::button("open-equalizer")
+                    .outline()
+                    .flex_none()
+                    .px_3()
+                    .label(t("settings.playback.equalizer_open"))
+                    .on_click(|_, window, cx| super::super::equalizer::open(window, cx)),
+            ),
             // Retunes the track that is playing, so the same loud part can be heard both ways (#298).
             switch_row(self, "normalize_volume", true, cx, |_, _, cx| {
                 nav::run(cx, |st| Box::pin(async move { st.reapply_gain().await }))
@@ -106,7 +132,7 @@ impl Settings {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(widgets::range("crossfade-secs", &self.fade, false, true, cx))
+                            .child(widgets::slider("crossfade-secs", &self.fade, false, true, cx))
                             .child(
                                 div()
                                     .w(px(32.))

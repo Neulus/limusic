@@ -44,14 +44,14 @@ pub fn relabel() {
     imp::refresh();
 }
 
-pub use imp::{init, sync};
+pub use imp::{init, redraw, sync};
 #[cfg(target_os = "macos")]
-pub use imp::{set_title, status_item}; // Fork
+pub use imp::{set_title, status_button}; // Fork
 
 #[cfg(target_os = "linux")]
 mod imp {
     use std::sync::atomic::Ordering;
-    use std::sync::{Arc, LazyLock, OnceLock};
+    use std::sync::{Arc, OnceLock};
 
     use ksni::menu::{MenuItem, StandardItem};
     use ksni::{Handle, Icon, OfflineReason, Tray, TrayMethods};
@@ -64,21 +64,6 @@ mod imp {
     use crate::i18n::t;
 
     static HANDLE: OnceLock<Handle<LimusicTray>> = OnceLock::new();
-
-    /// The bundled 64 px icon, as StatusNotifierItem wants it: ARGB32 in network byte order.
-    static ICON: LazyLock<Vec<Icon>> = LazyLock::new(|| {
-        let png = include_bytes!("../../src-tauri/icons/64x64.png");
-        let Ok(img) = image::load_from_memory_with_format(png, image::ImageFormat::Png) else {
-            return Vec::new();
-        };
-        let img = img.to_rgba8();
-        let (width, height) = (img.width() as i32, img.height() as i32);
-        let mut data = img.into_raw();
-        for px in data.chunks_exact_mut(4) {
-            px.rotate_right(1); // [R,G,B,A] -> [A,R,G,B]
-        }
-        vec![Icon { width, height, data }]
-    });
 
     struct LimusicTray {
         state: Arc<AppState>,
@@ -100,8 +85,15 @@ mod imp {
             crate::APP_NAME.into()
         }
 
+        /// The app's icon as StatusNotifierItem wants it: ARGB32 in network byte order.
         fn icon_pixmap(&self) -> Vec<Icon> {
-            ICON.clone()
+            let img = crate::appicon::small();
+            let (width, height) = (img.width() as i32, img.height() as i32);
+            let mut data = img.into_raw();
+            for px in data.chunks_exact_mut(4) {
+                px.rotate_right(1); // [R,G,B,A] -> [A,R,G,B]
+            }
+            vec![Icon { width, height, data }]
         }
 
         fn watcher_online(&self) {
@@ -175,7 +167,12 @@ mod imp {
         });
     }
 
-    /// Build the menu again: ksni compares it with the last and sends what changed.
+    /// The icon again, after the user picked another.
+    pub fn redraw() {
+        refresh();
+    }
+
+    /// Build the menu and the icon again: ksni compares them with the last and sends what changed.
     pub fn refresh() {
         if let Some(handle) = HANDLE.get() {
             rt::spawn(async move {
@@ -238,30 +235,47 @@ mod imp {
     /// state) to reach the menu on the main one.
     static TX: OnceLock<UnboundedSender<Msg>> = OnceLock::new();
 
-    /// The bundled 64 px icon. Windows draws the notification area at `SM_CXSMICON` and stretches
+    /// The app's icon. Windows draws the notification area at `SM_CXSMICON` and stretches
     /// anything else unfiltered (half of the Tauri app's #225), so it is resampled to that; macOS
     /// gets it at 16 pt, the size of the menu bar's own items, sharp on Retina.
     fn icon() -> Result<Icon, String> {
-        #[cfg(windows)]
-        let png = include_bytes!("../../src-tauri/icons/64x64.png");
-        #[cfg(target_os = "macos")]
-        let png = include_bytes!("../../src-tauri/icons/menubar.png"); // Fork
-        let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-            .map_err(|e| e.to_string())?
-            .to_rgba8();
+        let img = crate::appicon::small();
         #[cfg(windows)]
         {
             use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
             let s = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
-            let img = image::imageops::resize(&img, s, s, image::imageops::FilterType::Lanczos3);
+            let img = crate::appicon::fit(&img, s);
             Icon::from_rgba(img.into_raw(), s, s).map_err(|e| e.to_string())
         }
         #[cfg(target_os = "macos")]
         {
             let (w, h) = img.dimensions();
-            Icon::from_rgba_with_scale(img.into_raw(), w, h, 2.) // Fork
+            Icon::from_rgba_with_scale(img.into_raw(), w, h, f64::from(w) / 16.)
                 .map_err(|e| e.to_string())
         }
+    }
+
+    // Fork
+    #[cfg(windows)]
+    fn template() -> Result<Option<Icon>, String> {
+        Ok(None)
+    }
+
+    // Fork
+    #[cfg(target_os = "macos")]
+    fn template() -> Result<Option<Icon>, String> {
+        const PNG: &[u8] = include_bytes!("../../assets/icons/menubar.png");
+        const PIXELS_PER_POINT: f64 = 2.;
+        if crate::appicon::picked().is_some() {
+            return Ok(None);
+        }
+        let img = image::load_from_memory_with_format(PNG, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?
+            .to_rgba8();
+        let (w, h) = img.dimensions();
+        Icon::from_rgba_with_scale(img.into_raw(), w, h, PIXELS_PER_POINT)
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
 
     /// Make the icon. A failure costs the tray, not the app: ✕ then quits (Windows) or only closes
@@ -322,7 +336,12 @@ mod imp {
             // Fork: the menu bar player opens on the press and has its own way to the app.
             #[cfg(target_os = "macos")]
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state, .. } = e {
-                let _ = tx.send(Msg::StatusItem(button_state));
+                use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+                let opens_menu =
+                    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Control);
+                if !opens_menu {
+                    let _ = tx.send(Msg::StatusItem(button_state));
+                }
             }
             #[cfg(windows)]
             if let TrayIconEvent::Click {
@@ -338,10 +357,11 @@ mod imp {
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .with_tooltip(crate::APP_NAME);
-        #[cfg(windows)]
-        let tray = tray.with_icon(icon()?);
-        #[cfg(target_os = "macos")]
-        let tray = tray.with_icon_templated(icon()?); // Fork
+        // Fork
+        let tray = match template()? {
+            Some(template) => tray.with_icon_templated(template),
+            None => tray.with_icon(icon()?),
+        };
         let tray = tray.build().map_err(|e| e.to_string())?;
         Ok(Live { tray, show, play, next, prev, restart, quit })
     }
@@ -355,8 +375,9 @@ mod imp {
 
     // Fork
     #[cfg(target_os = "macos")]
-    pub fn status_item() -> Option<objc2::rc::Retained<objc2_app_kit::NSStatusItem>> {
-        LIVE.with_borrow(|live| live.as_ref()?.tray.ns_status_item())
+    pub fn status_button() -> Option<objc2::rc::Retained<objc2_app_kit::NSStatusBarButton>> {
+        let mtm = objc2::MainThreadMarker::new()?;
+        LIVE.with_borrow(|live| live.as_ref()?.tray.ns_status_item()?.button(mtm))
     }
 
     // Fork
@@ -374,6 +395,24 @@ mod imp {
         LIVE.with_borrow(|live| {
             if let Some(live) = live {
                 live.label();
+            }
+        });
+    }
+
+    /// On the main thread: the icon again, after the user picked another.
+    pub fn redraw() {
+        LIVE.with_borrow(|live| {
+            let Some(live) = live else { return };
+            // Fork
+            let set = template().and_then(|template| {
+                match template {
+                    Some(template) => live.tray.set_icon_templated(Some(template)),
+                    None => live.tray.set_icon(Some(icon()?)),
+                }
+                .map_err(|e| e.to_string())
+            });
+            if let Err(e) = set {
+                tracing::warn!("tray: the icon could not be changed: {e}");
             }
         });
     }
