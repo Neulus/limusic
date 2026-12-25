@@ -4391,7 +4391,7 @@ dependencies = [
 
 [[package]]
 name = "innertube"
-version = "2.0.0-fork.2"
+version = "2.0.0-fork.3"
 dependencies = [
  "base64",
  "futures-util",
@@ -4640,7 +4640,7 @@ dependencies = [
 
 [[package]]
 name = "karaoke"
-version = "2.0.0-fork.2"
+version = "2.0.0-fork.3"
 dependencies = [
  "anyhow",
  "flacenc",
@@ -4866,7 +4866,7 @@ dependencies = [
 
 [[package]]
 name = "limusic-core"
-version = "2.0.0-fork.2"
+version = "2.0.0-fork.3"
 dependencies = [
  "any_ascii",
  "base64",
@@ -4915,7 +4915,7 @@ dependencies = [
 
 [[package]]
 name = "limusic-native"
-version = "2.0.0-fork.2"
+version = "2.0.0-fork.3"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -5247,7 +5247,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "listen-protocol"
-version = "2.0.0-fork.2"
+version = "2.0.0-fork.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -5401,7 +5401,7 @@ dependencies = [
 
 [[package]]
 name = "lyric-align"
-version = "2.0.0-fork.2"
+version = "2.0.0-fork.3"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -6843,7 +6843,7 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 
 [[package]]
 name = "player"
-version = "2.0.0-fork.2"
+version = "2.0.0-fork.3"
 dependencies = [
  "anyhow",
  "libc",
