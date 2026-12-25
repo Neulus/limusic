@@ -174,6 +174,7 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
     folders::init(&state, cx);
     hotkeys::init(&state, cx);
     zoom::init(cx);
+    fork::menubar::retitle(cx); // Fork
 
     let bounds = Bounds::centered(None, zoom::first_size(cx), cx);
     let models = Models {
@@ -238,6 +239,8 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
                 // name free.
                 Msg::Restart => cx.restart(),
                 Msg::TrayMenu => crate::tray::sync(),
+                #[cfg(target_os = "macos")]
+                Msg::StatusItem(button) => fork::menubar::on_status_item(button, cx), // Fork
                 Msg::Event(name, json) => {
                     let v: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
                     playback.update(cx, |p, cx| {

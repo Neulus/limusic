@@ -676,7 +676,7 @@ fn want(kind: Kind, window: &Window, cx: &App) -> Applied {
 
 /// The appearance glass is held to for the `native_mode` setting: what the app draws in, or None
 /// while it follows the system, as the glass does. Unset is dark, as `theme::is_dark` reads it.
-fn forced(mode: Option<&str>) -> Option<bool> {
+pub(super) fn forced(mode: Option<&str>) -> Option<bool> {
     match mode {
         Some("light") => Some(false),
         Some("system") => None,

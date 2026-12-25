@@ -10,7 +10,7 @@ marked `Fork`.
 | `crates/core/src/recs/`, `crates/innertube/src/web_fallback.rs` | Region fallback: radio/autoplay, song search, home |
 | `crates/core/src/ai/`, `sidecar/` | AI lyric translation through [pi-ai](https://github.com/earendil-works/pi/tree/main/packages/ai) |
 | `crates/core/src/downloads/` | Song downloading, configurable paths/formats/metadata tagging, offline playback, and auto-download |
-| `src-tauri/src/menubar.rs`, `ui/src/lib/fork/MenuBarPlayer.svelte` | macOS menu bar player: a click on the icon opens a Liquid Glass card, the song's title can show next to the icon |
+| `src-tauri/src/menubar.rs`, `ui/src/lib/fork/MenuBarPlayer.svelte`, `native/src/ui/fork/menubar.rs` | macOS menu bar player: a click on the icon opens a Liquid Glass card, the song's title can show next to the icon |
 | `crates/translation-cache/` | Optional shared translation cache server |
 | `crates/lyric-align/`, `crates/core/src/align/` | On-device lyrics timing: word-times lyrics by listening, and can pick the provider whose lyrics fit the song |
 | `crates/core/src/fork.rs` | Starts and stops the fork's engine modules for both apps |

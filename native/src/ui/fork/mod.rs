@@ -12,6 +12,20 @@ pub mod ai;
 pub mod align;
 pub mod downloads;
 pub mod glass;
+#[cfg(target_os = "macos")]
+pub mod menubar;
+#[cfg(not(target_os = "macos"))]
+pub mod menubar {
+    use gpui::{App, Window};
+
+    pub const TITLE_KEY: &str = "menubar_title";
+
+    pub fn is(_: &Window, _: &App) -> bool {
+        false
+    }
+
+    pub fn retitle(_: &App) {}
+}
 pub mod recs;
 
 use gpui::{App, Window};
@@ -23,6 +37,9 @@ pub(super) fn on_event(name: &str, v: &Value, cx: &mut App) {
     ai::on_event(name, v, cx);
     align::on_event(name, v, cx);
     downloads::on_event(name, v, cx);
+    if name == "now-playing" {
+        menubar::retitle(cx);
+    }
 }
 
 /// Settings on one of the fork's tabs (`openForkSettings` in `ui/src/lib/fork/nav.ts`). Deferred:

@@ -36,6 +36,16 @@ impl Settings {
                     .control(self.flag("close_to_tray", true, cx, |_, _, _| {})),
             );
         }
+        // Fork
+        if cfg!(target_os = "macos") {
+            use super::super::fork::menubar;
+            system.push(Row::fork("menubar.title", "menubar.title_hint").control(self.flag(
+                menubar::TITLE_KEY,
+                false,
+                cx,
+                |_, _, cx| menubar::retitle(cx),
+            )));
+        }
         system.push(
             Row::new("settings.general.play_on_start")
                 .hint("settings.general.play_on_start_hint")

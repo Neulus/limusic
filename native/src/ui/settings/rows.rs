@@ -56,6 +56,11 @@ impl Row {
             wraps: false,
         }
     }
+    // Fork
+    pub fn fork(key: &'static str, hint: &str) -> Self {
+        use crate::i18n::ft;
+        Row { title: ft(key), ..Row::new(key) }.desc(ft(hint))
+    }
     pub fn desc(mut self, desc: impl Into<String>) -> Self {
         self.desc = Some(desc.into());
         self

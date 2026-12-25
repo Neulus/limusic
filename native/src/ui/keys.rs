@@ -186,7 +186,8 @@ pub(super) fn init(shell: WeakEntity<Shell>, cx: &mut App) -> gpui::Subscription
         }
         let Some(s) = shortcut(&ev.keystroke, typing, owned, playing) else { return };
         // The mini player keeps the transport keys; what changes the main window is not its own.
-        if super::mini::is(window, cx)
+        // Fork: nor the menu bar player's.
+        if (super::mini::is(window, cx) || super::fork::menubar::is(window, cx))
             && matches!(
                 s,
                 Shortcut::Refresh

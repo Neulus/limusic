@@ -45,6 +45,8 @@ pub fn relabel() {
 }
 
 pub use imp::{init, sync};
+#[cfg(target_os = "macos")]
+pub use imp::{set_title, status_item}; // Fork
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -196,9 +198,9 @@ mod imp {
     use limusic_core::state::AppState;
     use tokio::sync::mpsc::UnboundedSender;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{
-        Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-    };
+    #[cfg(windows)]
+    use tray_icon::MouseButtonState;
+    use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
     use super::{AVAILABLE, PLAYING};
     use crate::front::Msg;
@@ -207,7 +209,7 @@ mod imp {
     /// The icon and the items whose labels change, on the main thread: the crate's menus are
     /// neither `Send` nor usable from another thread on either system.
     struct Live {
-        _tray: TrayIcon,
+        tray: TrayIcon,
         show: MenuItem,
         play: MenuItem,
         next: MenuItem,
@@ -240,7 +242,10 @@ mod imp {
     /// anything else unfiltered (half of the Tauri app's #225), so it is resampled to that; macOS
     /// gets it at 16 pt, the size of the menu bar's own items, sharp on Retina.
     fn icon() -> Result<Icon, String> {
+        #[cfg(windows)]
         let png = include_bytes!("../../src-tauri/icons/64x64.png");
+        #[cfg(target_os = "macos")]
+        let png = include_bytes!("../../src-tauri/icons/menubar.png"); // Fork
         let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
             .map_err(|e| e.to_string())?
             .to_rgba8();
@@ -254,7 +259,7 @@ mod imp {
         #[cfg(target_os = "macos")]
         {
             let (w, h) = img.dimensions();
-            Icon::from_rgba_with_scale(img.into_raw(), w, h, f64::from(w) / 16.)
+            Icon::from_rgba_with_scale(img.into_raw(), w, h, 2.) // Fork
                 .map_err(|e| e.to_string())
         }
     }
@@ -314,6 +319,12 @@ mod imp {
             }
         })));
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+            // Fork: the menu bar player opens on the press and has its own way to the app.
+            #[cfg(target_os = "macos")]
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state, .. } = e {
+                let _ = tx.send(Msg::StatusItem(button_state));
+            }
+            #[cfg(windows)]
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -326,11 +337,13 @@ mod imp {
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
-            .with_tooltip(crate::APP_NAME)
-            .with_icon(icon()?)
-            .build()
-            .map_err(|e| e.to_string())?;
-        Ok(Live { _tray: tray, show, play, next, prev, restart, quit })
+            .with_tooltip(crate::APP_NAME);
+        #[cfg(windows)]
+        let tray = tray.with_icon(icon()?);
+        #[cfg(target_os = "macos")]
+        let tray = tray.with_icon_templated(icon()?); // Fork
+        let tray = tray.build().map_err(|e| e.to_string())?;
+        Ok(Live { tray, show, play, next, prev, restart, quit })
     }
 
     /// Ask the main thread to relabel the menu (`Msg::TrayMenu`, then [`sync`]).
@@ -338,6 +351,22 @@ mod imp {
         if let Some(tx) = TX.get() {
             let _ = tx.send(Msg::TrayMenu);
         }
+    }
+
+    // Fork
+    #[cfg(target_os = "macos")]
+    pub fn status_item() -> Option<objc2::rc::Retained<objc2_app_kit::NSStatusItem>> {
+        LIVE.with_borrow(|live| live.as_ref()?.tray.ns_status_item())
+    }
+
+    // Fork
+    #[cfg(target_os = "macos")]
+    pub fn set_title(title: &str) {
+        LIVE.with_borrow(|live| {
+            if let Some(live) = live {
+                live.tray.set_title(Some(title));
+            }
+        });
     }
 
     /// On the main thread: the labels for the play state and language now.

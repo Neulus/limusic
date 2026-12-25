@@ -37,6 +37,8 @@ pub enum Msg {
     /// The tray's menu wants relabelling on the main thread (Windows and macOS, `tray::sync`).
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     TrayMenu,
+    #[cfg(target_os = "macos")]
+    StatusItem(tray_icon::MouseButtonState), // Fork
 }
 
 /// What a launch's arguments ask of the running app: a `--hotkey <action>` a desktop bound runs

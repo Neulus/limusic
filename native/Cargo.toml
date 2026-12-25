@@ -117,6 +117,27 @@ tray-icon = { version = "0.28", default-features = false }
 # already builds, as the Tauri app's glass.rs uses it.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSAnimation",
+    "NSAppearance",
+    "NSButton",
+    "NSCell",
+    "NSControl",
+    "NSGlassEffectView",
+    "NSGraphics",
+    "NSResponder",
+    "NSScreen",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "NSVisualEffectView",
+    "NSWindow",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
 
 # The exe's icon (build.rs). Already built for GPUI's own manifest, so nothing new.
 [target.'cfg(windows)'.build-dependencies]
