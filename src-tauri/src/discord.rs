@@ -107,6 +107,7 @@ const MAX_FIELD: usize = 128;
 const MAX_ASSET_URL: usize = 256;
 /// Discord rejects a button whose URL is longer than this, and with it the whole payload.
 const MAX_BUTTON_URL: usize = 512;
+const MAX_BUTTONS: usize = 2;
 
 /// How the card is assembled, from the user's Discord settings tab. Persisted as one JSON blob in
 /// the `discord_rpc_config` setting, so a new knob is a field here plus a control in the UI rather
@@ -204,6 +205,7 @@ enum Msg {
     Playing(bool),
     Enabled(bool),
     Config(Box<RpcConfig>),
+    RoomLink(Option<String>),
 }
 
 #[derive(Clone)]
@@ -272,6 +274,10 @@ impl DiscordHandle {
     /// floor), so the settings tab's preview and the real card can't disagree.
     pub fn set_config(&self, cfg: RpcConfig) {
         let _ = self.tx.send(Msg::Config(Box::new(cfg)));
+    }
+
+    pub fn set_room_link(&self, link: Option<String>) {
+        let _ = self.tx.send(Msg::RoomLink(link));
     }
 }
 
@@ -346,6 +352,7 @@ enum Act {
 struct Presence {
     enabled: bool,
     cfg: RpcConfig,
+    room_link: Option<String>,
     client: Option<DiscordIpcClient>,
     last_connect_try: Option<Instant>,
     /// Grows on each failed connect, resets on success. See [`CONNECT_RETRY_MIN`].
@@ -391,6 +398,7 @@ impl Presence {
         Presence {
             enabled,
             cfg,
+            room_link: None,
             client: None,
             last_connect_try: None,
             connect_backoff: CONNECT_RETRY_MIN,
@@ -466,6 +474,12 @@ impl Presence {
             Msg::Config(cfg) => {
                 if self.cfg != *cfg {
                     self.cfg = *cfg;
+                    self.cfg_dirty = true;
+                }
+            }
+            Msg::RoomLink(link) => {
+                if self.room_link != link {
+                    self.room_link = link;
                     self.cfg_dirty = true;
                 }
             }
@@ -698,9 +712,7 @@ impl Presence {
                 }
                 act = act.assets(assets);
             }
-            act = act.buttons(
-                [&cfg.button1, &cfg.button2].iter().filter_map(|k| button_for(k, &track)).collect(),
-            );
+            act = act.buttons(self.buttons(&track));
         }
 
         // The floor is charged for every frame we put on the wire, accepted or not.
@@ -730,6 +742,14 @@ impl Presence {
             tracing::warn!(video_id = %log_id, "discord presence push failed");
             self.sent = None;
         }
+    }
+
+    fn buttons(&self, track: &Track) -> Vec<activity::Button<'static>> {
+        let listen_along = self.room_link.clone().and_then(|url| button("Listen along", url));
+        let chosen = [&self.cfg.button1, &self.cfg.button2]
+            .into_iter()
+            .filter_map(|kind| button_for(kind, track));
+        listen_along.into_iter().chain(chosen).take(MAX_BUTTONS).collect()
     }
 
     /// Take the card down if one is up. No card + no socket is a no-op — never connect just to
@@ -862,6 +882,10 @@ fn button_for(kind: &str, t: &Track) -> Option<activity::Button<'static>> {
         "app" => ("Get Limusic", REPO_URL.to_owned()),
         _ => return None,
     };
+    button(label, url)
+}
+
+fn button(label: &'static str, url: String) -> Option<activity::Button<'static>> {
     (url.len() <= MAX_BUTTON_URL).then(|| activity::Button::new(label, url))
 }
 
@@ -1287,6 +1311,30 @@ mod tests {
 
         p.apply(Msg::Config(Box::new(RpcConfig::default())));
         assert_eq!(p.plan(), Act::Clear);
+    }
+
+    fn labels(p: &Presence) -> Vec<serde_json::Value> {
+        p.buttons(&full_track())
+            .iter()
+            .map(|b| serde_json::to_value(b).unwrap()["label"].clone())
+            .collect()
+    }
+
+    #[test]
+    fn an_open_room_takes_the_first_button_until_it_closes() {
+        let mut p = playing("abc", 30.0);
+        p.duration = 185.0;
+        sent_now(&mut p, 30);
+        assert_eq!(labels(&p), ["Listen on YouTube Music", "Get Limusic"]);
+
+        p.apply(Msg::RoomLink(Some("limusic://listen/K7QX2M".into())));
+        assert_eq!(p.plan(), Act::Push);
+        assert_eq!(labels(&p), ["Listen along", "Listen on YouTube Music"]);
+
+        sent_now(&mut p, 30);
+        p.apply(Msg::RoomLink(None));
+        assert_eq!(p.plan(), Act::Push);
+        assert_eq!(labels(&p), ["Listen on YouTube Music", "Get Limusic"]);
     }
 
     #[test]

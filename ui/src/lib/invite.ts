@@ -14,7 +14,7 @@ export function makeInvite(server: string, code: string): string {
 
 // A room as a link, because chat apps only make https clickable: limusic.app/listen/ shows the
 // invite and hands it to `limusic://listen/<invite>`, the scheme the installers register. The
-// invite rides in the fragment, so it never reaches a server. Both forms open the Join form.
+// invite rides in the fragment, so it never reaches a server.
 const LINK = /^(?:limusic:\/\/listen\/([^/?#\s]+)\/?|https:\/\/limusic\.app\/listen\/?#(\S+))$/i;
 export function makeInviteLink(server: string, code: string): string {
 	return code ? 'https://limusic.app/listen/#' + encodeURI(makeInvite(server, code)) : '';

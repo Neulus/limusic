@@ -1320,6 +1320,7 @@ pub fn run() {
                 lt_url,
                 lt_auto_admit,
                 lt_allow_guests,
+                db.get_setting(listentogether::ALWAYS_HOST_KEY),
             );
             // Device link: opens a socket only once the user has linked a device.
             let (link, link_rx) = devicelink::LinkSession::new(handle.clone(), db.clone());
@@ -1435,6 +1436,10 @@ pub fn run() {
                     }
                 });
             }
+            {
+                let st = app_state.clone();
+                tauri::async_runtime::spawn(async move { st.lt_forward_room_link().await });
+            }
 
             // Bridge: apply what the device link asks of the player (remote controls, pause on a
             // takeover by another device).
@@ -1453,6 +1458,7 @@ pub fn run() {
                 let st = app_state.clone();
                 tauri::async_runtime::spawn(async move {
                     st.restore_queue().await;
+                    st.lt.ensure_own_room().await;
                     st.play_on_start().await;
                 });
             }
@@ -1782,6 +1788,7 @@ pub fn run() {
             commands::lt_set_server_url,
             commands::lt_set_auto_admit,
             commands::lt_set_allow_guests,
+            commands::lt_set_always_host,
             commands::lt_create_room,
             commands::lt_join_room,
             commands::lt_leave,

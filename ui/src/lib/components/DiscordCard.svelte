@@ -12,11 +12,12 @@
 	import { MoreHorizontalIcon, MusicNote01Icon } from '@hugeicons/core-free-icons';
 	import { t } from '$lib/i18n.svelte';
 	import { thumb } from '$lib/thumb';
+	import { lt } from '$lib/lt.svelte';
 	// The bundled logo, not `appIcon.src`: the badge Rust sends is a fixed URL to the repo's own
 	// icon, so a user who replaced their app icon (#173) must not see that reflected here.
 	import limusicLogo from '$lib/assets/favicon.svg';
 	import type { DiscordConfig, PreviewTrack } from '$lib/discord';
-	import { cardText, cardLink, BUTTON_LABELS } from '$lib/discord';
+	import { cardText, cardLink, BUTTON_LABELS, MAX_BUTTONS } from '$lib/discord';
 
 	let {
 		cfg,
@@ -75,10 +76,13 @@
 	const linkCover = $derived(
 		cfg.link_cover && !!(cardLink('album', track) ?? cardLink('title', track))
 	);
-	const buttons = $derived(
+	const chosenButtons = $derived(
 		[cfg.button1, cfg.button2].filter(
 			(k) => k !== 'off' && (k === 'app' || !!cardLink(k === 'listen' ? 'title' : k, track))
 		)
+	);
+	const buttons = $derived(
+		(lt.roomAdvertised ? ['listen_along', ...chosenButtons] : chosenButtons).slice(0, MAX_BUTTONS)
 	);
 
 	const art = $derived(thumb(track.thumbnail, 128));

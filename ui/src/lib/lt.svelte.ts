@@ -9,9 +9,14 @@ export const lt = $state<LtState>({
 	roomCode: null,
 	myId: null,
 	serverUrl: '',
+	roomServerUrl: '',
 	defaultServerUrl: '',
 	autoAdmit: false,
 	allowGuests: false,
+	alwaysHostAs: null,
+	shared: false,
+	awaitingGuests: false,
+	roomAdvertised: false,
 	guestControl: false,
 	users: [],
 	currentTrack: null,
@@ -20,9 +25,8 @@ export const lt = $state<LtState>({
 	suggestions: []
 });
 
-/** True when we're in (or joining) a room. */
-export function inRoom(): boolean {
-	return lt.role !== 'none';
+export function roomInUse(): boolean {
+	return lt.role !== 'none' && !lt.awaitingGuests;
 }
 
 /** Replace the reactive state from a fresh `lt-state` snapshot. */

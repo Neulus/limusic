@@ -12,6 +12,13 @@
 		"title": "메뉴 막대에 곡 표시",
 		"title_hint": "메뉴 막대 아이콘 옆에 현재 곡을 표시합니다."
 	},
+	"listen_along": {
+		"section": "함께 듣기",
+		"always_host": "항상 방 열어 두기",
+		"always_host_hint": "Limusic이 실행되는 동안 함께 듣기 방을 열어 두고 Discord 카드에 \"Listen along\" 버튼을 표시합니다. 친구가 누르면 설치된 Limusic에서 바로 방이 열립니다. 이 버튼이 맨 앞에 오므로 아래 버튼은 하나만 함께 표시됩니다.",
+		"auto_admit_hint": "끄면 버튼을 누른 사람을 한 명씩 직접 수락합니다.",
+		"join_other": "다른 방 참여"
+	},
 	"ai": {
 		"tab": "AI 번역",
 		"tab_hint": "AI 계정 또는 API 키로 가사를 번역합니다.",

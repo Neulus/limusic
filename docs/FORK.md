@@ -11,6 +11,7 @@ marked `Fork`.
 | `src-tauri/src/ai/`, `sidecar/` | AI lyric translation through [pi-ai](https://github.com/earendil-works/pi/tree/main/packages/ai) |
 | `src-tauri/src/downloads/` | Song downloading, configurable paths/formats/metadata tagging, offline playback, and auto-download |
 | `src-tauri/src/menubar.rs`, `ui/src/lib/fork/MenuBarPlayer.svelte` | macOS menu bar player: a click on the icon opens a Liquid Glass card, the song's title can show next to the icon |
+| `src-tauri/src/listentogether/`, `ui/src/lib/fork/ListenAlongSettings.svelte` | Always-open Listen Together room, with a "Listen along" button on the Discord card that opens it in the installed app |
 | `crates/translation-cache/` | Optional shared translation cache server |
 | `crates/lyric-align/`, `src-tauri/src/align/` | On-device lyrics timing: word-times lyrics by listening, and can pick the provider whose lyrics fit the song |
 | `ui/src/lib/fork/` | Fork settings, lyric translate control, fork strings (en, ko) |

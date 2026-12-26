@@ -1888,12 +1888,17 @@ export interface LtState {
 	myId: string | null;
 	/** Empty means the built-in default; the backend resolves it when it connects. */
 	serverUrl: string;
+	roomServerUrl: string;
 	/** What that default is. Only ever rendered inside the "change server" panel. */
 	defaultServerUrl: string;
 	/** Host: join requests are approved without asking. A saved preference. */
 	autoAdmit: boolean;
 	/** Host: guests may play, pause, skip, seek and edit the queue. A saved preference. */
 	allowGuests: boolean;
+	alwaysHostAs: string | null;
+	shared: boolean;
+	awaitingGuests: boolean;
+	roomAdvertised: boolean;
 	/** The room's host lets guests control it: a guest's controls and queue edits go to the host. */
 	guestControl: boolean;
 	users: LtUser[];
@@ -1907,9 +1912,11 @@ export const ltGetState = () => invoke<LtState>('lt_get_state');
 export const ltSetServerUrl = (url: string) => invoke<void>('lt_set_server_url', { url });
 export const ltSetAutoAdmit = (on: boolean) => invoke<void>('lt_set_auto_admit', { on });
 export const ltSetAllowGuests = (on: boolean) => invoke<void>('lt_set_allow_guests', { on });
+export const ltSetAlwaysHost = (username: string | null) =>
+	invoke<void>('lt_set_always_host', { username });
 export const ltCreateRoom = (username: string) => invoke<void>('lt_create_room', { username });
-export const ltJoinRoom = (code: string, username: string) =>
-	invoke<void>('lt_join_room', { code, username });
+export const ltJoinRoom = (server: string, code: string, username: string) =>
+	invoke<void>('lt_join_room', { server, code, username });
 export const ltLeave = () => invoke<void>('lt_leave');
 export const ltApproveJoin = (userId: string) => invoke<void>('lt_approve_join', { userId });
 export const ltRejectJoin = (userId: string) => invoke<void>('lt_reject_join', { userId });

@@ -454,9 +454,9 @@
 	// Off by default: experimental, and it runs a second decoder while tracks overlap.
 	const crossfadeOn = $derived(settings.crossfade === 'true');
 	// A room carries one track and one position, so an overlap cannot be synced: the backend
-	// suspends the fade for as long as we are in one (`AppState::apply_crossfade`). Say so here,
+	// suspends the fade while others are in one (`AppState::apply_crossfade`). Say so here,
 	// or it reads as crossfade quietly breaking.
-	const crossfadeSuspended = $derived(lt.role !== 'none');
+	const crossfadeSuspended = $derived(lt.shared);
 	// Clamped like the player clamps it (`set_crossfade`), so a stored value from anywhere but this
 	// slider cannot show a number the audio will not use.
 	const crossfadeSecs = $derived.by(() => {

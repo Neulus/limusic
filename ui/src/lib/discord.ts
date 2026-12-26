@@ -131,6 +131,8 @@ export function cardLink(slot: string, t: PreviewTrack): string | null {
 	}
 }
 
+export const MAX_BUTTONS = 2;
+
 /**
  * The button labels exactly as `button_for` sends them. Untranslated on purpose: these strings go
  * over the wire to Discord in English, so a translated preview would show the user something their
@@ -140,5 +142,6 @@ export const BUTTON_LABELS: Record<string, string> = {
 	listen: 'Listen on YouTube Music',
 	album: 'View album',
 	artist: 'View artist',
-	app: 'Get Limusic'
+	app: 'Get Limusic',
+	listen_along: 'Listen along'
 };

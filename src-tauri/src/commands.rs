@@ -3031,14 +3031,25 @@ pub async fn lt_set_allow_guests(state: St<'_>, on: bool) -> Result<(), String> 
 }
 
 #[tauri::command]
+pub async fn lt_set_always_host(state: St<'_>, username: Option<String>) -> Result<(), String> {
+    state.lt_set_always_host(username).await;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn lt_create_room(state: St<'_>, username: String) -> Result<(), String> {
     state.lt.create_room(username).await;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn lt_join_room(state: St<'_>, code: String, username: String) -> Result<(), String> {
-    state.lt.join_room(code, username).await;
+pub async fn lt_join_room(
+    state: St<'_>,
+    server: String,
+    code: String,
+    username: String,
+) -> Result<(), String> {
+    state.lt.join_room(server, code, username).await;
     Ok(())
 }
 

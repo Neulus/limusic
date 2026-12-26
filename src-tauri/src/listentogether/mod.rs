@@ -7,8 +7,9 @@
 //! No back-reference to `AppState` (avoids an Arc cycle): everything the connection needs is the
 //! `AppHandle` (to emit UI events) and the sync channel.
 
+mod invite;
+
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use listen_protocol::{
 };
 use tauri::{AppHandle, Emitter};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex, MutexGuard};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -66,8 +67,10 @@ pub enum SyncCommand {
     GuestControl(RemoteAction),
     /// We just became host of a freshly-created room — seed the room with our current now-playing.
     HostSeed,
-    /// We left / were kicked / became host — stop applying remote playback.
-    Release,
+    SharingStarted,
+    SharingStopped,
+    LeftRoom,
+    BecameHost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,16 +118,27 @@ pub(crate) fn stored_url(url: String) -> String {
     }
 }
 
+pub const ALWAYS_HOST_KEY: &str = "lt_always_host_as";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestedBy {
+    User,
+    AlwaysHost,
+}
+
 #[derive(Default)]
 struct Inner {
+    gen: u64,
     status_connected: bool,
     connecting: bool,
     /// We've asked to create/join and are waiting for the room to materialize (host approval).
-    /// Drives the guest's "waiting" UI and blocks duplicate requests.
-    requesting: bool,
+    /// A user's request drives the "waiting" UI and blocks duplicate requests.
+    requested_by: Option<RequestedBy>,
     role: Role,
     server_url: String,
+    room_server: String,
     room_code: Option<String>,
+    own_room_link: Option<String>,
     my_id: Option<String>,
     session_token: Option<String>,
     users: Vec<User>,
@@ -141,6 +155,7 @@ struct Inner {
     /// `auto_admit`: each host announces it on taking the role, since the server drops it on a
     /// host change.
     allow_guests: bool,
+    always_host_as: Option<String>,
     /// The room's flag: the host lets guests control it. What a guest's controls go by.
     guest_control: bool,
     /// Host: when the last guest track change ran, for [`GUEST_SKIP_GAP`].
@@ -177,8 +192,11 @@ impl Inner {
 
     /// Clear all room membership (leave / kicked / fatal). Keeps `server_url`.
     fn reset_room(&mut self) {
+        self.gen += 1;
         self.role = Role::None;
+        self.room_server.clear();
         self.room_code = None;
+        self.own_room_link = None;
         self.my_id = None;
         self.session_token = None;
         self.users.clear();
@@ -190,7 +208,7 @@ impl Inner {
         self.outbound = None;
         self.status_connected = false;
         self.connecting = false;
-        self.requesting = false;
+        self.requested_by = None;
     }
 
     /// What to do with a join request: approve it on the spot, list it for the host, or nothing
@@ -248,8 +266,59 @@ impl Inner {
         self.guest_control = state.guest_control;
         self.room_code = Some(state.room_code.clone());
         self.users = state.users.clone();
-        self.current_track = state.current_track.clone();
-        self.queue = state.queue.clone();
+        if self.role == Role::Guest {
+            self.current_track = state.current_track.clone();
+            self.queue = state.queue.clone();
+        }
+    }
+
+    fn leave_room(&mut self) {
+        if let Some(tx) = &self.outbound {
+            let _ = tx.send(ClientMessage::LeaveRoom);
+        }
+        self.reset_room();
+    }
+
+    fn leave_and_request(&mut self, by: RequestedBy, server: String) -> u64 {
+        self.leave_room();
+        self.connecting = true;
+        self.requested_by = Some(by);
+        self.room_server = server;
+        self.gen
+    }
+
+    fn roomless(&self) -> bool {
+        self.role == Role::None && self.requested_by.is_none()
+    }
+
+    fn alone(&self) -> bool {
+        self.users.iter().filter(|u| u.is_connected).count() <= 1
+    }
+
+    fn shared(&self) -> bool {
+        match self.role {
+            Role::None => false,
+            Role::Guest => true,
+            Role::Host => !self.alone(),
+        }
+    }
+
+    fn advertised_room_link(&self) -> Option<&str> {
+        match (&self.always_host_as, self.role) {
+            (Some(_), Role::Host) => self.own_room_link.as_deref(),
+            (Some(_), Role::None | Role::Guest) | (None, _) => None,
+        }
+    }
+
+    fn awaiting_guests(&self) -> bool {
+        self.advertised_room_link().is_some() && self.alone()
+    }
+
+    fn stranded(&self) -> bool {
+        self.always_host_as.is_some()
+            && self.role != Role::None
+            && self.advertised_room_link().is_none()
+            && self.users.len() <= 1
     }
 }
 
@@ -257,8 +326,7 @@ pub struct LtSession {
     app: AppHandle,
     inner: Arc<Mutex<Inner>>,
     sync_tx: mpsc::UnboundedSender<SyncCommand>,
-    /// Bumped to cancel the running connection loop (leave / new connection).
-    gen: AtomicU64,
+    advertised_link: watch::Sender<Option<String>>,
 }
 
 impl LtSession {
@@ -268,6 +336,7 @@ impl LtSession {
         server_url: String,
         auto_admit: bool,
         allow_guests: bool,
+        always_host_as: Option<String>,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<SyncCommand>) {
         // rustls needs a process-wide crypto provider before the first `wss://` handshake.
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -276,13 +345,14 @@ impl LtSession {
             server_url: stored_url(server_url),
             auto_admit,
             allow_guests,
+            always_host_as,
             ..Inner::default()
         };
         let s = Arc::new(LtSession {
             app,
             inner: Arc::new(Mutex::new(inner)),
             sync_tx,
-            gen: AtomicU64::new(0),
+            advertised_link: watch::Sender::new(None),
         });
         (s, sync_rx)
     }
@@ -309,6 +379,37 @@ impl LtSession {
         self.inner.lock().await.allow_guests = on;
         self.announce_guest_control().await;
         self.emit_state().await;
+    }
+
+    pub async fn set_always_host(self: &Arc<Self>, username: Option<String>) {
+        let must_leave = {
+            let mut inner = self.inner.lock().await;
+            let only_kept_open =
+                inner.awaiting_guests() || inner.requested_by == Some(RequestedBy::AlwaysHost);
+            inner.always_host_as = username;
+            let must_leave = inner.stranded() || (inner.always_host_as.is_none() && only_kept_open);
+            if must_leave {
+                inner.leave_room();
+            }
+            must_leave
+        };
+        if must_leave {
+            self.after_leaving().await;
+        } else {
+            self.emit_state().await;
+            self.ensure_own_room().await;
+        }
+    }
+
+    pub async fn ensure_own_room(self: &Arc<Self>) {
+        if let Some((gen, initial)) = self.claim_own_room().await {
+            self.emit_state().await;
+            self.drive(gen, initial);
+        }
+    }
+
+    pub fn subscribe_advertised_link(&self) -> watch::Receiver<Option<String>> {
+        self.advertised_link.subscribe()
     }
 
     /// As host, bring the room's flag to our choice. Runs on taking the role (the server starts
@@ -339,11 +440,6 @@ impl LtSession {
         tx.send(ClientMessage::Remote { action, to: None }).is_ok()
     }
 
-    /// True when we're in a room in any role.
-    pub async fn in_room(&self) -> bool {
-        self.inner.lock().await.role != Role::None
-    }
-
     /// True when we're a guest in a room — the caller should block local playback control.
     pub async fn is_guest(&self) -> bool {
         self.inner.lock().await.role == Role::Guest
@@ -351,6 +447,10 @@ impl LtSession {
 
     pub async fn is_host(&self) -> bool {
         self.inner.lock().await.role == Role::Host
+    }
+
+    pub async fn is_shared(&self) -> bool {
+        self.inner.lock().await.shared()
     }
 
     /// Our own display name in the room (None outside one) — stamps the host's queue adds.
@@ -380,11 +480,13 @@ impl LtSession {
     }
 
     pub async fn create_room(self: &Arc<Self>, username: String) {
-        self.start(ClientMessage::CreateRoom { username }).await;
+        let server = self.inner.lock().await.server_url.clone();
+        self.start(server, ClientMessage::CreateRoom { username }).await;
     }
 
-    pub async fn join_room(self: &Arc<Self>, code: String, username: String) {
-        self.start(ClientMessage::JoinRoom { room_code: code, username }).await;
+    pub async fn join_room(self: &Arc<Self>, server: String, code: String, username: String) {
+        let initial = ClientMessage::JoinRoom { room_code: code, username };
+        self.start(stored_url(server), initial).await;
     }
 
     pub async fn approve_join(&self, user_id: String) {
@@ -436,12 +538,15 @@ impl LtSession {
     }
 
     /// Leave the room and tear down the connection.
-    pub async fn leave(&self) {
-        self.send(ClientMessage::LeaveRoom).await;
-        self.gen.fetch_add(1, Ordering::SeqCst); // cancel the connection loop
-        self.inner.lock().await.reset_room();
-        let _ = self.sync_tx.send(SyncCommand::Release);
+    pub async fn leave(self: &Arc<Self>) {
+        self.inner.lock().await.leave_room();
+        self.after_leaving().await;
+    }
+
+    async fn after_leaving(self: &Arc<Self>) {
+        let _ = self.sync_tx.send(SyncCommand::LeftRoom);
         self.emit_state().await;
+        self.ensure_own_room().await;
     }
 
     /// A snapshot of the client-side LT state for the UI.
@@ -452,56 +557,70 @@ impl LtSession {
 
     // --- connection loop --------------------------------------------------------------------
 
-    async fn start(self: &Arc<Self>, initial: ClientMessage) {
+    async fn start(self: &Arc<Self>, server: String, initial: ClientMessage) {
         // Cancel any existing connection, reset, then spawn a fresh loop.
-        self.gen.fetch_add(1, Ordering::SeqCst);
-        {
+        let gen = {
             let mut inner = self.inner.lock().await;
-            inner.reset_room();
-            inner.connecting = true;
-            inner.requesting = true; // waiting for the room to materialize
-        }
+            let gen = inner.leave_and_request(RequestedBy::User, server);
+            if let ClientMessage::JoinRoom { room_code, .. } = &initial {
+                inner.room_code = Some(room_code.clone());
+            }
+            gen
+        };
         self.emit_state().await;
-        let gen = self.gen.load(Ordering::SeqCst);
+        self.drive(gen, initial);
+    }
+
+    async fn claim_own_room(&self) -> Option<(u64, ClientMessage)> {
+        let mut inner = self.inner.lock().await;
+        let username = inner.always_host_as.clone().filter(|_| inner.roomless())?;
+        let server = inner.server_url.clone();
+        let gen = inner.leave_and_request(RequestedBy::AlwaysHost, server);
+        Some((gen, ClientMessage::CreateRoom { username }))
+    }
+
+    async fn lock_current(&self, gen: u64) -> Option<MutexGuard<'_, Inner>> {
+        let inner = self.inner.lock().await;
+        (inner.gen == gen).then_some(inner)
+    }
+
+    fn drive(self: &Arc<Self>, gen: u64, initial: ClientMessage) {
         let me = self.clone();
         tokio::spawn(async move {
-            me.run(gen, initial).await;
+            let mut next = Some((gen, initial));
+            while let Some((gen, initial)) = next {
+                me.run(gen, initial).await;
+                next = me.claim_own_room().await;
+            }
         });
     }
 
-    async fn run(self: Arc<Self>, gen: u64, initial: ClientMessage) {
-        let mut next_msg = initial;
+    async fn run(self: &Arc<Self>, gen: u64, initial: ClientMessage) {
+        let mut next_msg = initial.clone();
         let mut attempt: u32 = 0;
         loop {
-            if self.gen.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            let mut url = self.inner.lock().await.server_url.clone();
-            if url.is_empty() {
-                url = DEFAULT_SERVER.to_string();
-            }
-            {
-                let mut inner = self.inner.lock().await;
+            let url = {
+                let Some(mut inner) = self.lock_current(gen).await else { return };
                 inner.connecting = true;
                 inner.status_connected = false;
-            }
+                match inner.room_server.as_str() {
+                    "" => DEFAULT_SERVER.to_string(),
+                    server => server.to_string(),
+                }
+            };
             self.emit_state().await;
 
             match connect_ws(&url).await {
                 Ok(ws) => {
-                    // A connect that outlived its cancellation must not touch shared state:
-                    // `leave()` and a second Host/Join click bump `gen`, but neither can interrupt
-                    // an in-flight connect. Without this check a late arrival overwrites the live
-                    // connection's `outbound` sender and re-sends its stale CreateRoom/JoinRoom on
-                    // a second socket.
-                    if self.gen.load(Ordering::SeqCst) != gen {
-                        return;
-                    }
-                    attempt = 0;
                     let (mut sink, mut read) = ws.split();
                     let (otx, mut orx) = mpsc::unbounded_channel::<ClientMessage>();
                     {
-                        let mut inner = self.inner.lock().await;
+                        // A connect that outlived its cancellation must not touch shared state:
+                        // `leave()` and a second Host/Join click bump `gen`, but neither can interrupt
+                        // an in-flight connect. Without this check a late arrival overwrites the live
+                        // connection's `outbound` sender and re-sends its stale CreateRoom/JoinRoom on
+                        // a second socket.
+                        let Some(mut inner) = self.lock_current(gen).await else { return };
                         inner.outbound = Some(otx.clone());
                         inner.connecting = false;
                         inner.status_connected = true;
@@ -538,7 +657,7 @@ impl LtSession {
                             biased;
                             next = read.next() => next,
                             _ = tokio::time::sleep(Duration::from_millis(500)) => {
-                                if self.gen.load(Ordering::SeqCst) != gen {
+                                if self.lock_current(gen).await.is_none() {
                                     break;
                                 }
                                 // The server answers every ping, so this much silence is a dead
@@ -551,7 +670,7 @@ impl LtSession {
                                 continue;
                             }
                         };
-                        if self.gen.load(Ordering::SeqCst) != gen {
+                        if self.lock_current(gen).await.is_none() {
                             break;
                         }
                         let Some(next) = next else { break }; // stream ended
@@ -560,7 +679,7 @@ impl LtSession {
                             Ok(Message::Text(t)) => {
                                 match serde_json::from_str::<ServerMessage>(&t) {
                                     Ok(sm) => {
-                                        if self.handle(sm).await {
+                                        if self.handle(gen, sm).await {
                                             break; // fatal (kicked / rejected) — stop reading
                                         }
                                     }
@@ -573,8 +692,11 @@ impl LtSession {
                     }
                     ping.abort();
                     // Only if we still own the session: a newer connection may have replaced us.
-                    if self.gen.load(Ordering::SeqCst) == gen {
-                        self.inner.lock().await.outbound = None;
+                    if let Some(mut inner) = self.lock_current(gen).await {
+                        inner.outbound = None;
+                        if inner.session_token.is_some() {
+                            attempt = 0;
+                        }
                     }
                     // Let the writer send what is queued and stop once the last sender is gone.
                     // `leave()` queues LeaveRoom right before cancelling us, and aborting could
@@ -592,34 +714,35 @@ impl LtSession {
                 }
             }
 
-            if self.gen.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            // Reconnect only if we were in a room (have a token). Fresh create/join that never
-            // landed just fails.
-            let token = self.inner.lock().await.session_token.clone();
-            let Some(t) = token else {
-                self.close_locally("Couldn't reach the Listen Together server.").await;
-                return;
+            let (token, requested_by) = {
+                let Some(inner) = self.lock_current(gen).await else { return };
+                (inner.session_token.clone(), inner.requested_by)
             };
             attempt += 1;
-            if attempt > 15 {
-                self.close_locally("Lost connection to the room.").await;
-                return;
-            }
+            next_msg = match (token, requested_by) {
+                (Some(_), _) if attempt > 15 => {
+                    self.close_locally(gen, "Lost connection to the room.").await;
+                    return;
+                }
+                (Some(session_token), _) => ClientMessage::Reconnect { session_token },
+                (None, Some(RequestedBy::AlwaysHost)) => initial.clone(),
+                (None, Some(RequestedBy::User) | None) => {
+                    self.close_locally(gen, "Couldn't reach the Listen Together server.").await;
+                    return;
+                }
+            };
             {
-                let mut inner = self.inner.lock().await;
+                let Some(mut inner) = self.lock_current(gen).await else { return };
                 inner.status_connected = false;
                 inner.connecting = true;
             }
             self.emit_state().await;
-            next_msg = ClientMessage::Reconnect { session_token: t };
             tokio::time::sleep(backoff_delay(attempt)).await;
         }
     }
 
     /// Handle one server message. Returns `true` if the connection should close (fatal).
-    async fn handle(&self, mut sm: ServerMessage) -> bool {
+    async fn handle(self: &Arc<Self>, gen: u64, mut sm: ServerMessage) -> bool {
         sanitize(&mut sm);
         match sm {
             ServerMessage::Pong => return false,
@@ -644,11 +767,12 @@ impl LtSession {
                 self.inner.lock().await.guest_control = on;
             }
 
-            ServerMessage::RoomCreated { room_code: _, user_id, session_token, state } => {
+            ServerMessage::RoomCreated { room_code, user_id, session_token, state } => {
                 {
-                    let mut inner = self.inner.lock().await;
+                    let Some(mut inner) = self.lock_current(gen).await else { return true };
                     inner.role = Role::Host;
-                    inner.requesting = false;
+                    inner.requested_by = None;
+                    inner.own_room_link = Some(invite::deep_link(&inner.room_server, &room_code));
                     inner.my_id = Some(user_id);
                     inner.session_token = Some(session_token);
                     inner.absorb(&state);
@@ -670,9 +794,9 @@ impl LtSession {
 
             ServerMessage::JoinApproved { user_id, session_token, state } => {
                 {
-                    let mut inner = self.inner.lock().await;
+                    let Some(mut inner) = self.lock_current(gen).await else { return true };
                     inner.role = Role::Guest;
-                    inner.requesting = false;
+                    inner.requested_by = None;
                     inner.my_id = Some(user_id);
                     inner.session_token = Some(session_token);
                     inner.absorb(&state);
@@ -682,33 +806,39 @@ impl LtSession {
 
             ServerMessage::JoinRejected { reason } => {
                 self.emit_notice(&reason).await;
-                self.close_locally("").await;
+                self.close_locally(gen, "").await;
                 return true;
             }
 
             ServerMessage::Reconnected { user_id, is_host, state } => {
                 {
-                    let mut inner = self.inner.lock().await;
-                    inner.role = if is_host { Role::Host } else { Role::Guest };
-                    inner.requesting = false;
-                    inner.my_id = Some(user_id);
-                    inner.absorb(&state);
+                    let Some(mut inner) = self.lock_current(gen).await else { return true };
+                    self.update_members(&mut inner, |inner| {
+                        inner.role = if is_host { Role::Host } else { Role::Guest };
+                        inner.requested_by = None;
+                        inner.my_id = Some(user_id);
+                        inner.absorb(&state);
+                    });
                 }
                 if is_host {
                     self.announce_guest_control().await;
+                    if !self.is_shared().await {
+                        let _ = self.sync_tx.send(SyncCommand::HostSeed);
+                    }
                 } else {
                     let _ = self.sync_tx.send(SyncCommand::ApplyState(state));
                 }
+                self.recheck_members(gen);
             }
 
             ServerMessage::UserJoined { user } => {
                 let announce = {
-                    let mut inner = self.inner.lock().await;
+                    let Some(mut inner) = self.lock_current(gen).await else { return true };
                     inner.pending_joins.retain(|(id, _)| id != &user.user_id);
                     let new = !inner.users.iter().any(|u| u.user_id == user.user_id);
                     let name = user.username.clone();
                     if new {
-                        inner.users.push(user);
+                        self.update_members(&mut inner, |inner| inner.users.push(user));
                     }
                     // Nobody clicked anything, so the host would not know otherwise.
                     (new && inner.auto_admit && inner.role == Role::Host).then_some(name)
@@ -718,28 +848,36 @@ impl LtSession {
                 }
             }
             ServerMessage::UserLeft { user_id } => {
-                let mut inner = self.inner.lock().await;
-                inner.users.retain(|u| u.user_id != user_id);
+                let Some(mut inner) = self.lock_current(gen).await else { return true };
+                self.update_members(&mut inner, |inner| {
+                    inner.users.retain(|u| u.user_id != user_id);
+                });
                 // Also covers a joiner who vanished while still pending: without this the host's
                 // request list keeps a row that approving can never clear.
                 inner.pending_joins.retain(|(id, _)| id != &user_id);
+                if inner.role == Role::Guest {
+                    drop(inner);
+                    self.emit_state().await;
+                    return false;
+                }
             }
             ServerMessage::UserDisconnected { user_id } => {
-                let mut inner = self.inner.lock().await;
-                if let Some(u) = inner.users.iter_mut().find(|u| u.user_id == user_id) {
-                    u.is_connected = false;
-                }
+                let Some(mut inner) = self.lock_current(gen).await else { return true };
+                self.update_members(&mut inner, |inner| {
+                    set_connected(&mut inner.users, &user_id, false);
+                });
+                self.recheck_members(gen);
             }
             ServerMessage::UserReconnected { user_id } => {
-                let mut inner = self.inner.lock().await;
-                if let Some(u) = inner.users.iter_mut().find(|u| u.user_id == user_id) {
-                    u.is_connected = true;
-                }
+                let Some(mut inner) = self.lock_current(gen).await else { return true };
+                self.update_members(&mut inner, |inner| {
+                    set_connected(&mut inner.users, &user_id, true);
+                });
             }
 
             ServerMessage::HostChanged { host_id } => {
-                let became_host = {
-                    let mut inner = self.inner.lock().await;
+                let promoted = {
+                    let Some(mut inner) = self.lock_current(gen).await else { return true };
                     for u in &mut inner.users {
                         u.is_host = u.user_id == host_id;
                     }
@@ -753,12 +891,13 @@ impl LtSession {
                         inner.pending_joins.clear();
                         inner.suggestions.clear();
                     }
-                    became
+                    became && !inner.stranded()
                 };
-                if became_host {
+                if promoted {
                     // We now control playback locally — stop applying remote sync.
-                    let _ = self.sync_tx.send(SyncCommand::Release);
+                    let _ = self.sync_tx.send(SyncCommand::BecameHost);
                     self.announce_guest_control().await;
+                    self.recheck_members(gen);
                     self.emit_notice("You're the host now.").await;
                 }
             }
@@ -771,12 +910,16 @@ impl LtSession {
             }
 
             ServerMessage::SyncState { state } => {
-                {
-                    let mut inner = self.inner.lock().await;
-                    inner.absorb(&state);
-                }
-                if self.inner.lock().await.role == Role::Guest {
-                    let _ = self.sync_tx.send(SyncCommand::ApplyState(state));
+                let Some(mut inner) = self.lock_current(gen).await else { return true };
+                match inner.role {
+                    Role::None => {}
+                    Role::Host => {
+                        self.update_members(&mut inner, |inner| inner.users = state.users)
+                    }
+                    Role::Guest => {
+                        inner.absorb(&state);
+                        let _ = self.sync_tx.send(SyncCommand::ApplyState(state));
+                    }
                 }
             }
 
@@ -804,23 +947,72 @@ impl LtSession {
 
             ServerMessage::Kicked { reason } => {
                 self.emit_notice(&reason).await;
-                self.close_locally("").await;
+                self.close_locally(gen, "").await;
                 return true;
             }
             ServerMessage::Error { code, message } => {
-                self.emit_notice(&message).await;
                 // Any error that arrives before we're actually in a room means create/join failed:
                 // close instead of leaving the UI spinning on "waiting for the host". Once in a
                 // room, only a dead session is fatal (`not_host` etc. are just refusals).
-                let in_room = self.inner.lock().await.role != Role::None;
-                if !in_room || code == "session_expired" {
-                    self.close_locally("").await;
-                    return true;
+                let (role, requested_by) = {
+                    let inner = self.inner.lock().await;
+                    (inner.role, inner.requested_by)
+                };
+                match (role, requested_by) {
+                    (Role::None, Some(RequestedBy::AlwaysHost)) => {
+                        tracing::warn!(%code, %message, "listen-together: could not open our room");
+                        return true;
+                    }
+                    (Role::None, Some(RequestedBy::User) | None) => {
+                        self.close_locally(gen, &message).await;
+                        return true;
+                    }
+                    (Role::Host | Role::Guest, _) if code == "session_expired" => {
+                        self.close_locally(gen, &message).await;
+                        return true;
+                    }
+                    (Role::Host | Role::Guest, _) => self.emit_notice(&message).await,
                 }
             }
         }
+        let stranded = {
+            let Some(mut inner) = self.lock_current(gen).await else { return true };
+            let stranded = inner.stranded();
+            if stranded {
+                inner.leave_room();
+            }
+            stranded
+        };
+        if stranded {
+            self.emit_notice("Everyone else left the room.").await;
+            self.after_leaving().await;
+            return true;
+        }
         self.emit_state().await;
         false
+    }
+
+    fn update_members(&self, inner: &mut Inner, update: impl FnOnce(&mut Inner)) {
+        let was_shared = inner.shared();
+        update(inner);
+        let cmd = match (was_shared, inner.shared()) {
+            (false, true) => SyncCommand::SharingStarted,
+            (true, false) => SyncCommand::SharingStopped,
+            (false, false) | (true, true) => return,
+        };
+        let _ = self.sync_tx.send(cmd);
+    }
+
+    fn recheck_members(self: &Arc<Self>, gen: u64) {
+        let session = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(MEMBER_RECHECK_DELAY).await;
+            let Some(inner) = session.lock_current(gen).await else { return };
+            let follows_host = inner.role == Role::Guest && inner.users.iter().any(|u| u.is_host);
+            if let (false, Some(tx)) = (follows_host, &inner.outbound) {
+                let _ = tx.send(ClientMessage::RequestSync);
+            }
+        });
     }
 
     /// Translate a broadcast playback action into a bridge command (guest side).
@@ -866,13 +1058,17 @@ impl LtSession {
     }
 
     /// Tear down room membership locally (no server round-trip). `notice` optional.
-    async fn close_locally(&self, notice: &str) {
-        if !notice.is_empty() {
+    async fn close_locally(&self, gen: u64, notice: &str) {
+        let quiet = {
+            let Some(mut inner) = self.lock_current(gen).await else { return };
+            let quiet = notice.is_empty() || inner.awaiting_guests();
+            inner.reset_room();
+            quiet
+        };
+        if !quiet {
             self.emit_notice(notice).await;
         }
-        self.gen.fetch_add(1, Ordering::SeqCst);
-        self.inner.lock().await.reset_room();
-        let _ = self.sync_tx.send(SyncCommand::Release);
+        let _ = self.sync_tx.send(SyncCommand::LeftRoom);
         self.emit_state().await;
     }
 
@@ -887,12 +1083,17 @@ impl LtSession {
         serde_json::json!({
             "status": inner.status().as_str(),
             "role": role,
-            "requesting": inner.requesting,
+            "requesting": inner.requested_by == Some(RequestedBy::User),
             "roomCode": inner.room_code,
             "myId": inner.my_id,
             "serverUrl": inner.server_url,
+            "roomServerUrl": inner.room_server,
             "autoAdmit": inner.auto_admit,
             "allowGuests": inner.allow_guests,
+            "alwaysHostAs": inner.always_host_as,
+            "shared": inner.shared(),
+            "awaitingGuests": inner.awaiting_guests(),
+            "roomAdvertised": inner.advertised_room_link().is_some(),
             // A guest's controls go to the host (#603).
             "guestControl": inner.guest_control,
             // Sent so the settings panel can show what "the default" actually is once the user
@@ -910,12 +1111,29 @@ impl LtSession {
     }
 
     async fn emit_state(&self) {
-        let snap = { Self::snapshot_of(&*self.inner.lock().await) };
+        let snap = {
+            let inner = self.inner.lock().await;
+            let link = inner.advertised_room_link();
+            self.advertised_link.send_if_modified(|shown| {
+                let changed = shown.as_deref() != link;
+                if changed {
+                    *shown = link.map(str::to_owned);
+                }
+                changed
+            });
+            Self::snapshot_of(&inner)
+        };
         let _ = self.app.emit("lt-state", snap);
     }
 
     async fn emit_notice(&self, msg: &str) {
         let _ = self.app.emit("lt-notice", msg);
+    }
+}
+
+fn set_connected(users: &mut [User], user_id: &str, connected: bool) {
+    if let Some(u) = users.iter_mut().find(|u| u.user_id == user_id) {
+        u.is_connected = connected;
     }
 }
 
@@ -984,6 +1202,8 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// No frame from the server for this long means the connection is dead. Pings go out every 25s
 /// and each gets a Pong, so this is two missed answers plus slack.
 const SILENCE_LIMIT: Duration = Duration::from_secs(60);
+
+const MEMBER_RECHECK_DELAY: Duration = Duration::from_secs(130);
 
 /// Open the WebSocket, giving every resolved address its own short deadline.
 ///
@@ -1137,6 +1357,73 @@ mod tests {
         let mut guest = Inner { role: Role::Guest, auto_admit: true, ..Inner::default() };
         assert_ne!(guest.join_request("a", "Ann"), Join::Approve);
         assert!(guest.set_auto_admit(true).is_empty());
+    }
+
+    fn in_own_room(names: &[&str]) -> Inner {
+        let users = names
+            .iter()
+            .map(|name| User {
+                user_id: (*name).into(),
+                username: (*name).into(),
+                is_host: false,
+                is_connected: true,
+            })
+            .collect();
+        Inner {
+            always_host_as: Some("Ann".into()),
+            own_room_link: Some("limusic://listen/K7QX2M".into()),
+            users,
+            ..host(false)
+        }
+    }
+
+    #[test]
+    fn a_guest_who_only_dropped_no_longer_shares_the_room() {
+        assert!(in_own_room(&["Ann"]).awaiting_guests());
+        let mut room = in_own_room(&["Ann", "Bob"]);
+        assert!(room.shared() && !room.awaiting_guests());
+        set_connected(&mut room.users, "Bob", false);
+        assert!(!room.shared() && room.awaiting_guests());
+    }
+
+    #[test]
+    fn only_our_own_room_is_advertised() {
+        let advertised = |room: Inner| room.advertised_room_link().is_some();
+        assert!(advertised(in_own_room(&["Ann"])));
+        assert!(!advertised(Inner { always_host_as: None, ..in_own_room(&["Ann"]) }));
+        assert!(!advertised(Inner { own_room_link: None, ..in_own_room(&["Ann"]) }));
+        assert!(!advertised(Inner { role: Role::Guest, ..in_own_room(&["Ann", "Bob"]) }));
+    }
+
+    #[test]
+    fn we_leave_a_room_that_is_not_ours_once_nobody_else_is_there() {
+        let promoted = |names| Inner { own_room_link: None, ..in_own_room(names) };
+        let visiting = |names| Inner { role: Role::Guest, ..in_own_room(names) };
+        for elsewhere in [promoted, visiting] {
+            assert!(elsewhere(&["Ann"]).stranded());
+            let mut room = elsewhere(&["Ann", "Bob"]);
+            set_connected(&mut room.users, "Bob", false);
+            assert!(!room.stranded() && !room.awaiting_guests());
+            assert!(!Inner { always_host_as: None, ..elsewhere(&["Ann"]) }.stranded());
+        }
+        assert!(!in_own_room(&["Ann"]).stranded());
+    }
+
+    #[test]
+    fn visiting_another_server_closes_our_room_and_keeps_our_server() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ours = "wss://ours.example/ws";
+        let mut own =
+            Inner { outbound: Some(tx), server_url: ours.into(), ..in_own_room(&["Ann"]) };
+        let before = own.gen;
+        own.leave_and_request(RequestedBy::User, "wss://friend.example/ws".into());
+        assert!(matches!(rx.try_recv(), Ok(ClientMessage::LeaveRoom)));
+        assert_ne!(own.gen, before);
+        assert_eq!((&*own.room_server, &*own.server_url), ("wss://friend.example/ws", ours));
+        assert!(own.advertised_room_link().is_none() && !own.roomless());
+        own.reset_room();
+        assert_eq!((&*own.room_server, &*own.server_url), ("", ours));
+        assert!(own.roomless() && own.always_host_as.is_some());
     }
 
     #[test]

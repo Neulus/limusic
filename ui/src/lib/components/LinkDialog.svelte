@@ -16,6 +16,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import {
 		getPlaylist,
+		ltGetState,
 		INVITE_INVALID,
 		joinPlaylistCollaboration,
 		onOpenLink,
@@ -24,7 +25,7 @@
 	} from '$lib/api';
 	import { hrefFor } from '$lib/browse';
 	import { makeInvite, parseInviteLink } from '$lib/invite';
-	import { lt } from '$lib/lt.svelte';
+	import { applyLtState, lt, roomInUse } from '$lib/lt.svelte';
 	import { parseYtLink, type LinkTarget } from '$lib/ytlink';
 	import { invalidateCachedPrefix } from '$lib/pagecache';
 	import { thumb } from '$lib/thumb';
@@ -125,14 +126,13 @@
 		else goto(hrefFor({ ...target, title: '' }));
 	}
 
-	// A room link only fills in the Join form. Joining hands the host your player, and a link to a
-	// self-hosted room points at someone else's server, so the click on Join stays the user's, the
-	// way a playlist invite waits for its own Join.
-	function openRoom(room: { server: string; code: string }) {
+	async function openRoom(room: { server: string; code: string }) {
+		applyLtState(await ltGetState());
 		ui.ltOpen = true;
-		if (lt.role === 'none' && !lt.requesting) ui.ltPendingInvite = makeInvite(room.server, room.code);
-		else if (lt.roomCode?.toUpperCase() !== room.code)
+		if (lt.roomCode?.toUpperCase() === room.code) return;
+		if (roomInUse() || lt.requesting)
 			toast.error(t('dialogs.listen_together.err_already_in_room'));
+		else ui.ltPendingInvite = makeInvite(room.server, room.code);
 	}
 
 	function submit(e: Event) {
@@ -141,7 +141,7 @@
 		if (room) {
 			ui.linkOpen = false;
 			url = '';
-			openRoom(room);
+			void openRoom(room);
 			return;
 		}
 		// A Spotify link opens its YouTube Music counterpart, or the import for a playlist (#375).

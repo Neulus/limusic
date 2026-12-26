@@ -11,6 +11,7 @@ export { default as DownloadTrackMenuItems } from './DownloadTrackMenuItems.svel
 export { default as DownloadBadge } from './DownloadBadge.svelte';
 export { default as DownloadSidebarPill } from './DownloadSidebarPill.svelte';
 export { default as MenuBarPlayer } from './MenuBarPlayer.svelte';
+export { default as ListenAlongSettings } from './ListenAlongSettings.svelte';
 export {
 	initDownloads,
 	downloadSong,

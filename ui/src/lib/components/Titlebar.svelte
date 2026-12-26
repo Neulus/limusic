@@ -35,7 +35,7 @@
 	import { openMiniPlayer, playback, prefs, refreshView, toast, ui } from '$lib/player.svelte';
 	import { win } from '$lib/win.svelte';
 	import { zoom } from '$lib/zoom.svelte';
-	import { lt } from '$lib/lt.svelte';
+	import { lt, roomInUse } from '$lib/lt.svelte';
 	import { anchorMenu, fitMenu, NO_ANCHOR } from '$lib/menu';
 	import { t } from '$lib/i18n.svelte';
 	import { connectLastfm, disconnectLastfm, lastfm, watchLastfm } from '$lib/lastfm.svelte';
@@ -81,6 +81,8 @@
 			toast.error(String(e));
 		}
 	}
+
+	const showRoomDot = $derived(roomInUse() || lt.pendingJoins.length > 0);
 
 	onMount(watchLastfm);
 	onMount(watchListenBrainz);
@@ -212,8 +214,7 @@
 
 		<!-- Opens the same modal as the home hero's button (one dialog, mounted in +layout). -->
 		<button
-			class="flex h-full w-8 items-center justify-center text-muted-foreground transition-colors hover:bg-accent/10 hover:text-foreground {lt.role !==
-			'none'
+			class="flex h-full w-8 items-center justify-center text-muted-foreground transition-colors hover:bg-accent/10 hover:text-foreground {showRoomDot
 				? 'text-primary'
 				: ''}"
 			onclick={() => (ui.ltOpen = true)}
@@ -222,7 +223,7 @@
 		>
 			<span class="relative">
 				<HugeiconsIcon icon={UserGroup02Icon} class="h-4 w-4" />
-				{#if lt.role !== 'none'}
+				{#if showRoomDot}
 					<!-- Discord's status dot with a ping behind it: two layers, because animate-ping
 					     scales and fades the element it's on, so a lone dot would blink out. -->
 					<span class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5">

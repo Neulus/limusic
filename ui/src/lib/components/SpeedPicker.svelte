@@ -5,7 +5,7 @@
 	import { HugeiconsIcon } from '@hugeicons/svelte';
 	import { Tick02Icon } from '@hugeicons/core-free-icons';
 	import * as Popover from '$lib/components/ui/popover';
-	import { inRoom } from '$lib/lt.svelte';
+	import { lt } from '$lib/lt.svelte';
 	import { playback, setTempoPitch } from '$lib/player.svelte';
 	import { t } from '$lib/i18n.svelte';
 
@@ -16,7 +16,7 @@
 
 	let open = $state(false);
 	// Rust refuses tempo in a listening room, so the chip says why instead of failing on click.
-	const locked = $derived(inRoom());
+	const locked = $derived(lt.shared);
 </script>
 
 <Popover.Root bind:open>

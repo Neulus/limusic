@@ -49,7 +49,7 @@
 	import { artistPage } from '$lib/browse';
 	import { isMissingThumb, thumb } from '$lib/thumb';
 	import { openNewPlaylist, pageCover, playback, toast, ui } from '$lib/player.svelte';
-	import { inRoom } from '$lib/lt.svelte';
+	import { lt } from '$lib/lt.svelte';
 	import { link } from '$lib/link.svelte';
 	import { typing } from '$lib/shortcuts';
 	import { windowCorners } from '$lib/win.svelte';
@@ -385,8 +385,8 @@
 	// room or the phone.
 	// Live, not read once: a room joined or a phone linked from the titlebar while this is open
 	// stops the soundtrack before it can pause the room or the phone.
-	const canPlay = $derived(!inRoom() && !link.remote);
-	let sound = $state(!inRoom() && !link.remote);
+	const canPlay = $derived(!lt.shared && !link.remote);
+	let sound = $state(!lt.shared && !link.remote);
 	/** The song on the preview player now. */
 	let previewing: string | null = null;
 	/** Whether we paused the main player, so closing resumes it. */

@@ -74,7 +74,7 @@
 	import * as api from '$lib/api';
 	import { isLocalId } from '$lib/api';
 	import { holdCrossfade, np, playAt, playback, seekTo, toast, ui } from '$lib/player.svelte';
-	import { inRoom } from '$lib/lt.svelte';
+	import { lt } from '$lib/lt.svelte';
 	import { link } from '$lib/link.svelte';
 	import { limusic, liveRevision, refreshAccount, submitLyrics } from '$lib/limusic.svelte';
 	import { submitMessage, type Message } from '$lib/limusic';
@@ -433,7 +433,7 @@
 	let visible = $state(true);
 	/** Why the tools are off, when they are. A room keeps everyone on one clock and refuses a tempo
 	 *  change; a host's seeks go out to every guest. A linked device is not this player at all. */
-	const blocked = $derived(inRoom() ? 'room' : link.remote ? 'remote' : null);
+	const blocked = $derived(lt.shared ? 'room' : link.remote ? 'remote' : null);
 	/** The editor is driving playback: it is on screen, on its song, and nothing forbids it. */
 	const active = $derived(
 		mode === 'edit' && onTrack && !blocked && visible && !np.open && !ui.theaterOpen && !celebrate

@@ -25,7 +25,7 @@
 	import { Switch } from '$lib/components/ui/switch';
 	import { Slider } from '$lib/components/ui/slider';
 	import type { Reverb } from '$lib/api';
-	import { inRoom } from '$lib/lt.svelte';
+	import { lt } from '$lib/lt.svelte';
 	import { playback, setTempoPitch } from '$lib/player.svelte';
 	import { t } from '$lib/i18n.svelte';
 	import {
@@ -185,7 +185,7 @@
 		untrack(() => (pending = null));
 	});
 
-	const roomLocked = $derived(inRoom());
+	const roomLocked = $derived(lt.shared);
 	/** A preset as it plays here: a listening room keeps its shared clock at normal tempo. */
 	const here = (s: EffectSettings) => presetSettings(s, roomLocked);
 	const activeBuiltin = $derived(BUILTIN_PRESETS.find((p) => sameSound(view, here(p)))?.id ?? null);

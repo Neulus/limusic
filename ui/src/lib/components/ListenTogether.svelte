@@ -26,6 +26,8 @@
 	import { lt } from '$lib/lt.svelte';
 	import { t } from '$lib/i18n.svelte';
 	import { makeInvite, makeInviteLink, parseInvite } from '$lib/invite';
+	import { ft } from '$lib/fork';
+	import { untrack } from 'svelte';
 
 	let mode = $state<'join' | 'host'>('join');
 	let name = $state('');
@@ -39,30 +41,32 @@
 	// empty on the default server, which is the whole point: the address only appears once the user
 	// opens the panel below and asks for it.
 	$effect(() => {
-		if (ui.ltOpen) {
+		if (!ui.ltOpen) return;
+		untrack(() => {
 			name = localStorage.getItem('lt_name') ?? '';
 			serverUrl = lt.serverUrl;
 			showServer = false;
 			copied = '';
-		}
+			if (lt.role === 'host') mode = 'host';
+		});
 	});
 
-	// A room link opened from outside (see `openRoom` in LinkDialog): Join, with the invite filled in.
 	$effect(() => {
-		if (ui.ltPendingInvite) {
-			mode = 'join';
-			inviteInput = ui.ltPendingInvite;
-			ui.ltPendingInvite = null;
-		}
+		if (!ui.ltPendingInvite) return;
+		mode = 'join';
+		inviteInput = ui.ltPendingInvite;
+		ui.ltPendingInvite = null;
+		untrack(() => {
+			if (name.trim() && usesKnownServer(inviteInput)) void join();
+		});
 	});
 
-	const inRoom = $derived(lt.role !== 'none');
+	const showRoom = $derived(lt.role !== 'none' && !(lt.awaitingGuests && mode === 'join'));
 	const isHost = $derived(lt.role === 'host');
-	const onCustomServer = $derived(!!lt.serverUrl);
 	// What a guest has to be sent. On the default server that is the bare room code and nothing
 	// else; a self-hosted room has to carry its address or the code means nothing.
-	const invite = $derived(makeInvite(lt.serverUrl, lt.roomCode ?? ''));
-	const inviteLink = $derived(makeInviteLink(lt.serverUrl, lt.roomCode ?? ''));
+	const invite = $derived(makeInvite(lt.roomServerUrl, lt.roomCode ?? ''));
+	const inviteLink = $derived(makeInviteLink(lt.roomServerUrl, lt.roomCode ?? ''));
 	// Sitting between "asked to join" and "in the room" — show a waiting state, block re-sends.
 	const waiting = $derived(lt.requesting && lt.role === 'none');
 	const statusLabel = $derived(
@@ -87,6 +91,11 @@
 	function normalize(url: string): string {
 		const u = url.trim();
 		return u === lt.defaultServerUrl ? '' : u;
+	}
+
+	function usesKnownServer(pasted: string): boolean {
+		const server = parseInvite(pasted)?.server;
+		return server !== undefined && ['', lt.serverUrl].includes(normalize(server));
 	}
 
 	function toggleServerPanel() {
@@ -120,9 +129,8 @@
 		const server = parsed.server ? normalize(parsed.server) : '';
 		busy = true;
 		try {
-			if (server !== lt.serverUrl) await api.ltSetServerUrl(server);
 			rememberName();
-			await api.ltJoinRoom(parsed.code, name.trim());
+			await api.ltJoinRoom(server, parsed.code, name.trim());
 		} finally {
 			busy = false;
 		}
@@ -150,8 +158,8 @@
 				<HugeiconsIcon icon={UserGroupIcon} class="h-5 w-5 text-primary" />
 				{t('dialogs.listen_together.title')}
 			</Dialog.Title>
-			<Dialog.Description class={inRoom || waiting ? 'sr-only' : 'text-xs'}>
-				{inRoom || waiting
+			<Dialog.Description class={showRoom || waiting ? 'sr-only' : 'text-xs'}>
+				{showRoom || waiting
 					? t('dialogs.listen_together.desc')
 					: t('dialogs.listen_together.subtitle')}
 			</Dialog.Description>
@@ -168,7 +176,7 @@
 				</p>
 				<Button variant="ghost" size="sm" onclick={leave}>{t('common.cancel')}</Button>
 			</div>
-		{:else if !inRoom}
+		{:else if !showRoom}
 			<!-- Setup: join with a code, or open a room of your own. -->
 			<div class="flex min-w-0 flex-col gap-5 pt-5">
 				<div class="flex rounded-full bg-muted p-1 text-sm">
@@ -246,7 +254,7 @@
 							>
 								<HugeiconsIcon icon={ServerStack01Icon} class="h-3.5 w-3.5" />
 								{t('dialogs.listen_together.change_server')}
-								{#if onCustomServer}
+								{#if lt.serverUrl}
 									<span class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
 										{t('dialogs.listen_together.custom_server')}
 									</span>
@@ -305,7 +313,7 @@
 					<div class="mt-3 select-all pl-[0.3em] font-mono text-3xl font-semibold tracking-[0.3em]">
 						{lt.roomCode ?? '······'}
 					</div>
-					{#if onCustomServer}
+					{#if lt.roomServerUrl}
 						<div class="mt-1.5 select-all truncate font-mono text-[11px] text-muted-foreground">
 							{invite}
 						</div>
@@ -322,7 +330,7 @@
 							/>
 							{copied === 'code'
 								? t('dialogs.listen_together.copied')
-								: onCustomServer
+								: lt.roomServerUrl
 									? t('dialogs.listen_together.copy_invite')
 									: t('dialogs.listen_together.copy_code')}
 						</Button>
@@ -514,10 +522,16 @@
 						</Button>
 					{/if}
 					<div class="flex-1"></div>
-					<Button variant="destructive" size="sm" onclick={leave}>
-						<HugeiconsIcon icon={Logout01Icon} class="h-4 w-4" />
-						{t('dialogs.listen_together.leave')}
-					</Button>
+					{#if lt.awaitingGuests}
+						<Button variant="outline" size="sm" onclick={() => (mode = 'join')}>
+							{ft('listen_along.join_other')}
+						</Button>
+					{:else}
+						<Button variant="destructive" size="sm" onclick={leave}>
+							<HugeiconsIcon icon={Logout01Icon} class="h-4 w-4" />
+							{t('dialogs.listen_together.leave')}
+						</Button>
+					{/if}
 				</div>
 			</div>
 		{/if}

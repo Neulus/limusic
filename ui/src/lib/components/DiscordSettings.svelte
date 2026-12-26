@@ -24,6 +24,7 @@
 		type PreviewTrack
 	} from '$lib/discord';
 	import DiscordCard from '$lib/components/DiscordCard.svelte';
+	import { ListenAlongSettings } from '$lib/fork';
 
 	let { settings }: { settings: Record<string, string> } = $props();
 
@@ -195,6 +196,8 @@
 				})}
 			</div>
 		</section>
+
+		<ListenAlongSettings group={GROUP} label={LABEL} card={CARD} row={row_} />
 
 		<!-- Everything below only shapes the card, so it is dimmed while presence is off and gone
 		     entirely under "hide details", where none of it reaches Discord at all. Leaving dead
