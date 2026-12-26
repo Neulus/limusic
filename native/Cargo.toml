@@ -1,7 +1,7 @@
 [package]
 name = "limusic-native"
 # Fork: the fork's own line of native releases (`native-v2.0.0-fork.N` on Neulus/limusic).
-version = "2.0.0-fork.3"
+version = "2.0.0-fork.4"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Limusic: the app's window, on GPUI, over the engine in crates/core"
