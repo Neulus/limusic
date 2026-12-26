@@ -140,7 +140,7 @@ in front of it the same way as the Listen Together relay (Cloudflare Tunnel, Tai
 
 ```bash
 git fetch upstream
-git merge upstream/master        # or upstream/dev
+git merge upstream/classic       # the Tauri app; their master is the native app since 2.0.0
 ```
 
 Conflicts, if any, come from the hook lines marked `Fork` in upstream files; keep both sides.
