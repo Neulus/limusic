@@ -301,6 +301,7 @@ icons!(
     LastFmIcon,
     LayerAddIcon,
     LibraryIcon,
+    ListenBrainzIcon,
     Link01Icon,
     Link04Icon,
     LinkSquare02Icon,

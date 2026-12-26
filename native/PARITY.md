@@ -101,6 +101,9 @@ plays and stays stable (2026-12-22); reports from both are still the most useful
 - [x] New in the native app (D138): Customize sidebar, the links, library sections and buttons
       switched on or off and dragged into order, a History link, and Hide from sidebar on any one
       card, with the sidebar itself as the preview (bc574c07)
+- [x] New in the native app (D157): Customize layout, the top bar's icons dragged into order, taken
+      off or added (links, bell, equalizer, sleep timer and more) on a copy of the bar, Discord,
+      Last.fm and ListenBrainz shown while on or always, and a ListenBrainz button (65f4f5fe)
 - [x] Collapse the sidebar to icons, and always under 1024 px (653883bb)
 - [x] Past the Tauri app (D124): folders of playlists, albums and artists, and folders in folders,
       as a tree in the sidebar that unfolds row by row, a page of their own, drag in and out with
@@ -249,11 +252,15 @@ plays and stays stable (2026-12-22); reports from both are still the most useful
 
 - [x] Wash, pinned field, chips, top result, shelves, card tabs (afe6016d)
 - [x] Plays on rows (96c13f38)
+- [x] Past the Tauri app (D155): one field that takes the cursor and links; All as a board (the top
+      result's photo card beside ten songs, a video mosaic, albums beside artists, playlists by their
+      covers); every other tab keeps loading as it scrolls; related searches; recent searches as pills
+      with the picture of what they found; moods as posters of the covers inside them
 - [x] Typeahead, recent searches, Moods & Genres with tile hovers and the browse grid page
       (1926f825, b80556b5, cf7257b4; merged a4e2359a)
 - [ ] Track selection
 - [x] Back and forward per search (515b5689)
-- [ ] Hide videos setting
+- [x] Hide videos setting, in Settings › Playback (dcf6f9f51)
 - [x] Right-click on suggestions (515b5689)
 - [x] Explicit mark (515b5689)
 
@@ -462,7 +469,7 @@ Windows and macOS are under [Platforms](#platforms).
 - [x] Hidden pointer in calm on macOS and Windows, from the same state that hides the chrome; not
       yet seen on Windows (D98)
 - [ ] Hidden pointer in calm on Linux (GPUI's Linux backends hide it on typing only)
-- [ ] Ambient light
+- [x] Ambient light: theater's room takes the video's colours as the player view's does
 - [x] Episode speed and skips, the same chip and lengths as the bar (4519587d)
 - [ ] The wave scrubber
 - [x] Karaoke dot, on the lyrics button while the column is closed (86ec94f2)
@@ -684,7 +691,7 @@ Windows and macOS are under [Platforms](#platforms).
       it kept after the app quits; found by Settings' search. Windows and macOS waiting on a
       tester
 - [ ] Appearance: matugen
-- [ ] Playback: lyric sources, ambient light, Experimental badges
+- [x] Playback: lyric sources (c6c7a300d), ambient light, Experimental badges
 - [ ] Keyboard focus through rows, presets and dropdowns (the native app is pointer only so far;
       select mode's Space, Escape and Ctrl+A come with it)
 

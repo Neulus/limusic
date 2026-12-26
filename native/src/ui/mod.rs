@@ -21,6 +21,7 @@ mod changelog;
 mod columns;
 mod comments;
 mod covers;
+mod customize;
 mod detail;
 mod devices;
 mod editor;
@@ -663,17 +664,6 @@ fn open_settings_on(
     }
 }
 
-/// Customize sidebar from Settings, which closes: it would cover the sidebar the changes show in.
-pub(super) fn customize_sidebar(window: &mut Window, cx: &mut App) {
-    use gpui_component::WindowExt as _;
-    let shell = cx.try_global::<Main>().and_then(|m| m._shell.as_ref()).map(|(s, _)| s.clone());
-    if let Some(shell) = shell {
-        let sidebar = shell.read(cx).sidebar.clone();
-        window.close_dialog(cx);
-        sidebar::customize::open(sidebar, window, cx);
-    }
-}
-
 /// The engine's state as the window sees it, kept current by the event pump in [`open`].
 #[derive(Clone)]
 pub struct Models {
@@ -971,6 +961,11 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// Search picked in the sidebar: its field takes the cursor.
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.focus_field(window, cx));
+    }
+
     /// Every view of the window, over the models that outlive them.
     fn new(models: Models, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let ui = cx.global::<Ui>();
@@ -1128,8 +1123,8 @@ impl Shell {
             }
         }));
         subs.push(cx.observe(&models.library, |_, _, cx| cx.notify()));
-        // Discord coming and going, Last.fm connected or not: the titlebar's status buttons.
-        subs.push(cx.observe_global::<topbar::Status>(|_, cx| cx.notify()));
+        // What the titlebar holds, and what of it is on.
+        subs.extend(topbar::watch(&models, cx));
         // What plays, for every card's mark: a new song, or a play from another playlist.
         mark_now(&models.playback, &models.queue, cx);
         let q = models.queue.clone();

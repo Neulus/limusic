@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use innertube::{SearchResults, SongItem};
+use innertube::{SearchResult, SearchResults, SongItem};
 use tokio::sync::Mutex;
 
 use super::sources::Candidate;
@@ -36,14 +36,14 @@ pub async fn search(
     state: &AppState,
     query: &str,
     record_history: bool,
-) -> Result<Vec<SongItem>, String> {
+) -> Result<SearchResult, String> {
     let remix = state.clients.get(innertube::METADATA_CLIENT).ok_or("metadata client missing")?;
-    let res =
+    let mut res =
         state.it.search_songs(remix, query, record_history).await.map_err(|e| e.to_string())?;
-    if !res.items.is_empty() || !fallback_enabled(&state.db) || query.trim().is_empty() {
-        return Ok(res.items);
+    if res.items.is_empty() && fallback_enabled(&state.db) && !query.trim().is_empty() {
+        res.items = fallback_songs(Ctx::of(state), query).await;
     }
-    Ok(fallback_songs(Ctx::of(state), query).await)
+    Ok(res)
 }
 
 /// `commands::search_all` with songs (and top result, when empty or song-relevant) populated from
@@ -85,29 +85,30 @@ pub async fn search_all(
 }
 
 /// `commands::search_videos` falling back to YouTube `WEB` video search when `FILTER_VIDEO` is empty.
-pub async fn search_videos(state: &AppState, query: &str) -> Result<Vec<SongItem>, String> {
-    if youtube::hide_videos(&state.db) {
-        return Ok(Vec::new());
-    }
+pub async fn search_videos(state: &AppState, query: &str) -> Result<SearchResult, String> {
     let remix = state.clients.get(innertube::METADATA_CLIENT).ok_or("metadata client missing")?;
-    let res = state.it.search_videos(remix, query).await.map_err(|e| e.to_string())?;
-    if !res.items.is_empty() || !fallback_enabled(&state.db) || query.trim().is_empty() {
-        return Ok(res.items);
+    let mut res = state.it.search_videos(remix, query).await.map_err(|e| e.to_string())?;
+    if !res.items.is_empty()
+        || youtube::hide_videos(&state.db)
+        || !fallback_enabled(&state.db)
+        || query.trim().is_empty()
+    {
+        return Ok(res);
     }
     let ctx = Ctx::of(state);
-    let Some(web) = ctx.web() else { return Ok(Vec::new()) };
+    let Some(web) = ctx.web() else { return Ok(res) };
     let Ok(videos) = youtube::limited(ctx.it.web_search_videos(web, query)).await else {
-        return Ok(Vec::new());
+        return Ok(res);
     };
     let only_videos: Vec<_> = videos.into_iter().filter(|v| !v.topic).collect();
-    let mut items = youtube::hydrate_many(ctx, &only_videos, None, VIDEO_LIMIT).await;
-    for item in &mut items {
+    res.items = youtube::hydrate_many(ctx, &only_videos, None, VIDEO_LIMIT).await;
+    for item in &mut res.items {
         item.is_video = true;
     }
-    if !items.is_empty() {
+    if !res.items.is_empty() {
         set_last_source("youtube");
     }
-    Ok(items)
+    Ok(res)
 }
 
 async fn fallback_songs(ctx: Ctx<'_>, query: &str) -> Vec<SongItem> {

@@ -154,6 +154,7 @@ async fn resolve_via_album(ctx: Ctx<'_>, cand: &Candidate) -> Option<SongItem> {
             let q = format!("{} {}", text::strip_brackets(album_title), cand.artist);
             let cards = youtube::limited(ctx.it.search_cards(remix, &q, "albums")).await.ok()?;
             let picked = cards
+                .items
                 .into_iter()
                 .filter(|c| c.kind == "album" && c.id.starts_with("MPRE"))
                 .find(|c| {

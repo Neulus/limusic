@@ -678,6 +678,12 @@ native release workflow exists. A webview fix in `src-tauri/src/session.rs` or t
 `run()` (user agent, WebGL off, the NVIDIA variables) is a question for `crates/login` too. Only
 one helper runs at a time (one profile); a sign-in the user starts stops a heal. The helper exits
 when its stdin closes, so the app keeps that pipe open for as long as it wants the window.
+**Update (2026-12-25):** on Windows the helper does not exit with the jar. It hides and stays 35 s,
+because WebView2 writes cookies every 30 s and drops the rest when it closes: the profile kept the
+session before the sign-in, and every heal failed until the user signed in again. The app takes the
+jar from the first line of stdout, never from the exit, and the helper keeps its turn on the profile
+until it ends or the user opens the window. A jar without a plain `SAPISID` is not a session: YouTube
+clears a dead one down to its `__Secure-3P*` cookies.
 
 ### D44. Music videos: mpv renders off screen, the window draws one picture per frame, capped at 1280x720 (2026-12-03, maintainer's pick)
 **Decision:** `crates/player/src/frames.rs` (`Player::video_frames`) runs a thread of its own with an
@@ -752,7 +758,7 @@ sleeve are baked on the CPU (`search::disc`, `search::sleeve`, at the tile's rig
 on resize) and the copy bakes them again each frame they move, one tile at a time: about 1 ms a
 frame at scale 1, 4-5 ms at scale 2 in the dev build. `hover::Look::since` (when the pointer came)
 is what lets a copy keep moving while it stays. Not copied: the press scale to 98% (an element
-scaled a few px steps, D25).
+scaled a few px steps, D25). (The tiles are posters since D155: no record, no sleeve.)
 **Binds:** a new "see more" that is a browse grid uses `Page::Grid`.
 
 ### D46. App-wide keys are one keystroke interceptor, `ui/keys.rs` (2026-12-04, keyboard shortcuts)
@@ -2465,6 +2471,10 @@ bundle are what an installed alpha's updater and the classic app's hand-over loo
 (packaging writes Limusic Beta); an id never changes with it. At 2.0 `APP_NAME` and the packaging
 names go back to Limusic in one change. The AppRun's text is English: it cannot read the app's
 catalogs.
+**Since 2026-12-26 (#1044):** refused, it tries once more with a Homebrew libmpv when there is one: systems without a
+package manager of their own (Bluefin on GNOME OS) have it there, where the loader does not look. The image holds a link to
+that one file, in a folder of its own, never Homebrew's whole `lib` on the search path: that would put its X11, GTK and
+OpenSSL before the system's. With no Homebrew mpv there, the line to install it is `brew install mpv`.
 
 ### D122. The beta ships without the Windows and macOS check; its users are the check (2026-12-20, maintainer)
 Refines D105.
@@ -3338,3 +3348,76 @@ name and cover in place of the link, which costs a YouTube request each time a l
 setting that remembers the answer, until someone asks.
 **Binds:** a new way in for a link builds a `palette::Offer` and shows its `hows`; nothing calls
 `start_radio` from a link by itself.
+
+### D155. Search is one field over a board of results, and every tab keeps loading (2026-12-25, maintainer's picks)
+**Decision:** the Search page redrawn, no longer after the Tauri app's.
+- **One field.** The page's own is the field: the titlebar's steps aside while the page shows (it is
+  back when the player view covers it), and the page has no title. It stays pinned, with the category
+  chips beside it, or under it on a narrow page. It takes the cursor when the page opens empty and when
+  Search is picked in the sidebar, with an earlier search selected so typing replaces it; never on
+  Back. It takes links too, as the titlebar's does.
+- **All is a board, not an artist's page** (`search/board.rs`): the top result as a photo card about a
+  third of the page wide beside the songs (ten in two columns, five in one, under it when narrow), those
+  YouTube puts with it first; the first video large among small ones; albums and artists side by side; playlists
+  by their four covers. What the top result shows is not repeated below it.
+- **The top result's card** (`search/top.rs`) shows the artist behind it: their photograph, with the album or
+  song found, or for an artist their newest release, as a cover on its corner. Play, then radio (artist,
+  song) or shuffle (album, playlist), then the ⋯.
+- **Related searches**, YouTube's own completions of the query, are pills in a line over every tab.
+- **Every tab but All goes on as it scrolls**, 20 at a time (`Feed`, one a category; `more_songs` and
+  `more_cards` in `endpoints.rs`). A page that brings nothing new ends the list; one that fails says so
+  with a Try again and is not asked for again by itself. Videos name their channel and views.
+- **Recent searches are pills**, two lines at most, with the picture of what they found
+  (`native_recent_faces`, this computer's own, kept out of backups like the searches). A link opened from the field is not
+  kept as one.
+- **A mood is a poster**: three covers from inside it, joined into one picture (`covers::collage`) that fades
+  into its colour and leans in as one under the pointer, its name, and on the larger ones what is in it. This drops D45's records and sleeves, their hover animations and the code that baked
+  them, and `hover::Look::since` with it.
+**Cost:** a search sends three requests as before, then its completions when the field has not already asked for
+them, the artist's page when the top result has one (what Home keeps in `native-artists.json` is used while
+fresh), and the first page of albums, artists or playlists when their row on the board is drawn and the search
+found too few to fill it. The artist's page is never stored: the bell reads a kept artist as one to watch
+(`artists::one`). The tabs' next pages are asked for signed out, as their first ones are.
+**Why:** the page still had the Tauri app's layout, and stopped at 20 of anything. A first redraw, an artist's
+banner across the page with large recent cards and moods as aura cards, was turned down: it read as an artist page,
+and the aura card is Home's weakest.
+**Dropped:** that banner; the primary's wash behind the title.
+**Binds:** a page with a search field as its subject hides the titlebar's (`topbar.rs`, `on_page`). Nothing
+stores an artist only searched for. A list YouTube pages keeps loading as it scrolls; it does not stop at the first page.
+
+### D156. A cover someone else sends loads from Google's image hosts or not at all (2026-12-25)
+**Decision:** a `Track` read off the wire (Listen Together, a linked device) keeps its `thumbnail` only when
+`listen_protocol::google_image` says so: https, on googleusercontent.com, ggpht.com or ytimg.com. The check is
+in the type's own `Deserialize`, so every message that carries a track has it, in the app and in the sync
+server both. A playlist file (`m3u.rs`) and a phone's play history go through the same function. The row then
+shows YouTube's cover for the song once it plays, or the placeholder.
+**Why:** a room's next cover is loaded without a click. An address from someone else could make the app fetch
+anything it can reach, and a cover that is a path is opened from disk (`widgets::cover_src`), which local files
+need. The song ids had this rule already (`listentogether::shareable`), the covers did not.
+**Binds:** a new field or message that carries a picture, a path or a link from another person's app is checked
+where it is read, not where it is drawn. A cover from another host needs that host added here first.
+
+### D157. Customize layout: the top bar is the listener's too, arranged on a copy of it (2026-12-26, maintainer's ask)
+Adds to D77 and D138.
+**Decision:** Customize sidebar is now Customize layout, with a tab for the sidebar (D138, unchanged) and one for the
+top bar. The top bar's tab shows a copy of the bar: an icon is dragged along it, across the search field to the other
+side, or off it to take it away, and what is not on it waits underneath, put in by a click or a drag. A click on an icon
+shows its options in one line under the copy: a step to the left or the right, take off, and for Discord, Last.fm and
+ListenBrainz whether it always shows. The bar itself, behind the dialog, changes with every step. A right-click on an
+icon of the bar hides it or opens the tab; Settings › Appearance › Interface opens the dialog.
+- **ListenBrainz has a mark of its own**, beside Last.fm's: each shows while its account is connected, so a listener with
+  one of them sees that one. Its card says why when ListenBrainz refuses listens. Always shown and off, a service's mark
+  is faint and its card turns it on or leads to where it is connected.
+- **What can be added:** the sidebar's links, the bell, the command menu, tempo and pitch, the equalizer, the sleep timer,
+  light or dark, and up to four dividers. An icon whose thing is on, or whose page is open, is in the primary.
+- **The account can be moved, not taken off:** it is the only way to sign in. The search field is on or off, always in
+  the middle.
+- **A narrow window** drops the icons nearest the middle first, from the wider side, and keeps the account and room to
+  drag the window by (`Bar::fit`). A divider is drawn only between two icons.
+- Home keeps its bell when the bar has one: two buttons on one card, open under the one that was pressed.
+**Why:** people asked both for fewer icons up there and for more, and for Discord and scrobbling to stay in view. A page
+of switches would not show an order that runs sideways; a copy of the bar is how browsers and macOS do it.
+**Binds:** the bar is `topbar/layout.rs` (`native_topbar`). It keeps what was taken off by name, so an icon the bar gains
+later shows by itself. A new icon is an `Item`, drawn in `Shell::bar_item`; one that reports something shows only while it
+is on (`Item::is_service`) unless the listener wants it always. The top bar comes as D77 left it: a new `Item` that is not
+part of that starts under Add to the bar.

@@ -26,6 +26,7 @@ use limusic_core::local::is_local_song;
 use limusic_core::state::{is_local_playlist, ON_REPEAT_ID};
 use limusic_core::writes::LIKED_MUSIC_ID;
 
+use super::customize::{open as open_customize, Tab};
 use super::nav::{self, Nav, Page};
 use super::tracks::Hi;
 use super::widgets::{button, chip, cover, cover_src, ghost, icon};
@@ -36,7 +37,7 @@ use crate::i18n::{t, tf};
 use crate::model::{hidden, Library, Queue};
 
 pub(super) mod customize;
-mod layout;
+pub(super) mod layout;
 mod tree;
 
 use layout::{Layout, Link};
@@ -301,7 +302,7 @@ pub struct Sidebar {
     finding: bool,
     query: String,
     pins: Vec<BrowseItem>,
-    /// What shows and in what order (Customize sidebar).
+    /// What shows and in what order (Customize layout).
     arranged: Layout,
     /// The cards kept out of the sidebar.
     hidden: Vec<BrowseItem>,
@@ -871,7 +872,6 @@ impl Sidebar {
                         });
                     })
             });
-            let me = me.clone();
             let m = match hide {
                 Some(item) => m.item(item),
                 None => m,
@@ -879,10 +879,8 @@ impl Sidebar {
             m.item(
                 PopupMenuItem::new(t("sidebar.customize"))
                     .icon(Icon::new(Hi("DashboardSquareEditIcon")))
-                    .on_click(move |_: &ClickEvent, window, cx: &mut App| {
-                        if let Some(sidebar) = me.upgrade() {
-                            customize::open(sidebar, window, cx);
-                        }
+                    .on_click(|_: &ClickEvent, window, cx: &mut App| {
+                        open_customize(Tab::Sidebar, window, cx)
                     }),
             )
         }
@@ -989,7 +987,7 @@ impl Sidebar {
     /// edge while that page is open. The tint and colour fade in 150 ms (`transition-colors`), the
     /// bar grows in from 40% over 200 ms (its `transition:scale`), a hover washes in. On the rail
     /// the name is the tooltip.
-    /// Switched on or off (Customize sidebar), it unfolds or folds away and the links under it
+    /// Switched on or off (Customize layout), it unfolds or folds away and the links under it
     /// close up.
     fn nav_item(
         &self,
@@ -1094,7 +1092,13 @@ impl Sidebar {
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| match link.page() {
-                Some(page) => nav::go(page, cx),
+                Some(page) => {
+                    let search = page == nav::Page::Search;
+                    nav::go(page, cx);
+                    if search {
+                        let _ = this.shell.update(cx, |s, cx| s.focus_search(window, cx));
+                    }
+                }
                 None => {
                     let _ = this.shell.update(cx, |s, cx| {
                         s.open_settings(super::settings::Tab::General, None, window, cx)
@@ -1217,11 +1221,11 @@ impl Sidebar {
                 Self::tool(
                     "sb-customize",
                     "DashboardSquareEditIcon",
-                    t("sidebar.customize"),
+                    t("customize.title"),
                     None,
                     muted,
                     cx,
-                    |_, window, cx| customize::open(cx.entity(), window, cx),
+                    |_, window, cx| open_customize(Tab::Sidebar, window, cx),
                 )
             }))
             .children(on("discord").then(|| {
@@ -1243,12 +1247,7 @@ impl Sidebar {
                     None,
                     muted,
                     cx,
-                    move |_, _, cx| {
-                        let st = nav::state(cx);
-                        let mode = if dark { "light" } else { "dark" };
-                        st.db.set_setting(crate::theme::MODE_KEY, mode);
-                        crate::theme::apply_saved(&st.db, cx);
-                    },
+                    |_, _, cx| theme::flip(&nav::state(cx).db, cx),
                 )
             }))
             .child(Self::tool(

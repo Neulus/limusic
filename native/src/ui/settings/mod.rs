@@ -29,7 +29,7 @@ pub(super) const KARAOKE: &str = "karaoke.settings.model";
 pub(super) fn badge(text: String, cx: &App) -> gpui::Div {
     rows::badge(text, cx)
 }
-pub(super) use scrobbling::on_event as scrobbling_event;
+pub(super) use scrobbling::{listenbrainz_problem, on_event as scrobbling_event};
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -818,6 +818,15 @@ impl Render for Settings {
                     cx.stop_propagation();
                 }
             }))
+            // Enter opens the first hit, or ends a typed value. Let through, it is the dialog's own
+            // Confirm, which closes Settings.
+            .on_action(cx.listener(|this, _: &gpui_base::actions::Confirm, window, cx| {
+                if this.searching(cx) {
+                    if let Some(hit) = this.hits(cx).into_iter().next() {
+                        this.open_hit(hit, window, cx);
+                    }
+                }
+            }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
                 if k.key == "/"
@@ -828,10 +837,6 @@ impl Render for Settings {
                 {
                     this.query.update(cx, |s, cx| s.focus(window, cx));
                     cx.stop_propagation();
-                } else if k.key == "enter" && this.searching(cx) {
-                    if let Some(hit) = this.hits(cx).into_iter().next() {
-                        this.open_hit(hit, window, cx);
-                    }
                 }
             }))
             .child(rail)
