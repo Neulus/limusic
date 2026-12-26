@@ -16,6 +16,7 @@ marked `Fork`.
 | `native/src/ui/fork/` | The fork's screens; strings through `i18n::ft` from `locales/fork/` (en, ko) |
 | `native/src/ui/fork/glass.rs`, `native/src/ui/fork/glass/theme.css` | Liquid Glass theme (macOS 26+) |
 | `native/src/ui/fork/menubar.rs` | macOS menu bar player: a click on the icon opens a Liquid Glass card, the song's title can show next to the icon |
+| `crates/core/src/listentogether/`, `native/src/ui/settings/always_host.rs` | Always-open Listen Together room, with a "Listen along" button on the Discord card that opens it in the installed app |
 | `native/build.rs`, `PUBKEY` in `native/src/update.rs` | Point the updater at this fork |
 | `.github/workflows/fork-*.yml`, the `Fork` steps in `native.yml` and `native-macos.yml` | Fork CI |
 

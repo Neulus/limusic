@@ -195,7 +195,7 @@ pub fn speed_chip(
                 .opacity(shown)
                 .child(speed_text(speed)),
         );
-    if together::model(cx).read(cx).in_room() {
+    if together::model(cx).read(cx).is_shared() {
         let why = t("dialogs.tempo_pitch.tempo_room_locked");
         return div()
             .id(ElementId::Name(format!("{id}-locked").into()))

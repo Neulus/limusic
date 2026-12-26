@@ -14,12 +14,12 @@ use gpui_component::button::{ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon};
-use limusic_core::discord::RpcConfig;
+use limusic_core::discord::{RpcConfig, MAX_BUTTONS};
 use limusic_core::state::AppState;
 use serde_json::Value;
 
 use super::super::tracks::Hi;
-use super::super::{motion, nav::Ui, widgets};
+use super::super::{motion, nav::Ui, together, widgets};
 use super::rows::{self, Row, Section};
 use super::Settings;
 use crate::i18n::t;
@@ -78,6 +78,7 @@ fn button_label(kind: &str) -> &'static str {
         "listen" => "Listen on YouTube Music",
         "album" => "View album",
         "artist" => "View artist",
+        "listen_along" => "Listen along",
         _ => "Get Limusic",
     }
 }
@@ -164,14 +165,15 @@ impl Settings {
         });
         let row = |key: &str| Row::new(SharedString::from(format!("settings.discord.{key}")));
         let hinted = |key: &str| row(key).hint(&format!("settings.discord.{key}_hint")).wide_desc();
-        let mut out = vec![Section::plain(vec![
+        let presence = Section::plain(vec![
             Row::new("settings.discord.enable")
                 .hint("settings.discord.enable_hint")
                 .wide_desc()
                 .control(enable),
             hinted("show_paused").control(self.rpc_switch("show_paused", cx)),
             hinted("hide_details").control(self.rpc_switch("hide_details", cx)),
-        ])];
+        ]);
+        let mut out = vec![presence, self.listen_along(cx)];
         // Under "hide details" nothing else reaches Discord: the rest goes, as the web's does.
         if self.rpc_on("hide_details") {
             return out;
@@ -524,14 +526,13 @@ impl Settings {
             self.rpc_on("link_cover") && (has_link("album", track) || has_link("title", track));
         let hide = self.rpc_on("hide_details");
         let bar = self.rpc_on("timestamps") && !(paused && self.rpc_on("show_paused"));
-        let buttons: Vec<String> = ["button1", "button2"]
-            .iter()
-            .map(|k| self.rpc_str(k))
-            .filter(|k| {
-                k != "off"
-                    && (k == "app" || has_link(if k == "listen" { "title" } else { k }, track))
-            })
-            .collect();
+        let advertised = together::model(cx).read(cx).is_advertised();
+        let listen_along = advertised.then(|| "listen_along".to_owned());
+        let chosen = ["button1", "button2"].iter().map(|k| self.rpc_str(k)).filter(|k| {
+            k != "off" && (k == "app" || has_link(if k == "listen" { "title" } else { k }, track))
+        });
+        let buttons: Vec<String> =
+            listen_along.into_iter().chain(chosen).take(MAX_BUTTONS).collect();
         let underline = |d: gpui::Div, on: bool| {
             if on {
                 d.underline().cursor_pointer()

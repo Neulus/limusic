@@ -144,7 +144,7 @@ fn here(s: Sound, room: bool) -> Sound {
 /// Apply `next` now: shown at once, sent to the engine, and on a refusal put back to what the
 /// engine actually plays. The dialog and the episode's speed chip (`episode.rs`) both set it here.
 pub(super) fn apply(playback: &Entity<Playback>, next: Sound, cx: &mut App) {
-    let next = here(next, Effects::in_room(cx));
+    let next = here(next, Effects::room_shared(cx));
     playback.update(cx, |p, cx| {
         (p.speed, p.semitones, p.reverb) = (next.speed, next.semitones, next.reverb);
         cx.notify();
@@ -513,8 +513,8 @@ impl Effects {
         }
     }
 
-    fn in_room(cx: &App) -> bool {
-        together::model(cx).read(cx).in_room()
+    fn room_shared(cx: &App) -> bool {
+        together::model(cx).read(cx).is_shared()
     }
 
     fn commit(&mut self, next: Sound, cx: &mut Context<Self>) {
@@ -524,7 +524,7 @@ impl Effects {
     fn save(&mut self, cx: &mut Context<Self>) {
         let raw = self.name.read(cx).value();
         let name: String = raw.trim().chars().take(NAME_MAX).collect::<String>().trim().to_owned();
-        let room = Self::in_room(cx);
+        let room = Self::room_shared(cx);
         let view = self.view(cx);
         let Ok(list) = &mut self.presets else { return };
         if name.is_empty() {
@@ -1056,7 +1056,7 @@ impl Effects {
 
 impl Render for Effects {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let room = Self::in_room(cx);
+        let room = Self::room_shared(cx);
         let view = self.view(cx);
         let base = self.sound(cx);
         let duration = self.playback.read(cx).duration;

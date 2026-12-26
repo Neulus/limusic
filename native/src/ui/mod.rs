@@ -959,8 +959,7 @@ pub struct Shell {
     focus: FocusHandle,
     /// The song the bar and the view are showing, so a position tick does not re-render this.
     showing: Option<String>,
-    /// In a Listen Together room: the titlebar's button reads so.
-    in_room: bool,
+    room_dot: bool,
     /// The account the pages were made for (`account::Account::epoch`).
     epoch: u32,
     /// The page the scrollbar is over, its list, and how far down that was when last seen.
@@ -1148,11 +1147,11 @@ impl Shell {
         let focus = cx.focus_handle();
         let showing = models.playback.read(cx).now.as_ref().map(|s| s.video_id.clone());
         let lt = together::model(cx);
-        let in_room = lt.read(cx).in_room();
+        let room_dot = lt.read(cx).shows_dot();
         subs.push(cx.observe(&lt, |this: &mut Shell, lt, cx| {
-            let on = lt.read(cx).in_room();
-            if on != this.in_room {
-                this.in_room = on;
+            let on = lt.read(cx).shows_dot();
+            if on != this.room_dot {
+                this.room_dot = on;
                 cx.notify();
             }
         }));
@@ -1205,7 +1204,7 @@ impl Shell {
             theater_room,
             focus,
             showing,
-            in_room,
+            room_dot,
             epoch,
             scrolled: None,
             art_for: None,

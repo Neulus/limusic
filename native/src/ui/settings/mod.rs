@@ -4,6 +4,7 @@
 //! take the web's rail, header or cards (D49).
 
 mod about;
+mod always_host;
 pub(super) mod appearance;
 mod contributing;
 
@@ -229,6 +230,7 @@ pub(super) struct Settings {
     rpc_name: Entity<InputState>,
     rpc_gen: u64,
     open_select: Option<&'static str>,
+    display_name: Entity<InputState>,
     /// Scrobbling: the config being edited, its fields, the profiles, the track editor.
     scrob: scrobbling::Scrobbling,
     /// Contributing: the account and lists, kept while the dialog is open.
@@ -268,6 +270,12 @@ impl Settings {
             s.set_value(rpc["app_name"].as_str().unwrap_or("").to_owned(), window, cx);
             s
         });
+        let room = super::together::model(cx);
+        let display_name = {
+            let hosting_as = room.read(cx).always_host_as().map(str::to_owned);
+            let name = hosting_as.or_else(|| state.db.get_setting(super::together::NAME_KEY));
+            super::together::name_input(name.unwrap_or_default(), window, cx)
+        };
         let fade = playback::crossfade_slider(&state, cx);
         let look = appearance::Look::new(&state, window, cx);
         let karaoke = super::karaoke::model(cx);
@@ -284,6 +292,7 @@ impl Settings {
             ),
             cx.observe(&karaoke, |_, _, cx| cx.notify()),
             cx.observe_global::<super::updates::Updates>(|_, cx| cx.notify()),
+            cx.observe(&room, |_, _, cx| cx.notify()),
             // A hotkey's status, a press lighting its row, a recording.
             cx.observe(&super::hotkeys::entity(cx), |_, _, cx| cx.notify()),
             // A recording left running when the dialog goes keeps the keys let go: give them back.
@@ -321,6 +330,7 @@ impl Settings {
             rpc_name,
             rpc_gen: 0,
             open_select: None,
+            display_name,
             scrob,
             contrib: None,
             devices: None,
@@ -423,7 +433,7 @@ impl Settings {
 
     /// Whether a field has the keyboard: "/" is a character there, not the search key.
     fn typing(&self, window: &Window, cx: &App) -> bool {
-        [&self.query, &self.lang_query, &self.proxy, &self.rpc_name]
+        [&self.query, &self.lang_query, &self.proxy, &self.rpc_name, &self.display_name]
             .iter()
             .any(|s| gpui::Focusable::focus_handle(s.read(cx), cx).is_focused(window))
             || self.look.typing(window, cx)

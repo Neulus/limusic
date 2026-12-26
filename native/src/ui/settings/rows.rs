@@ -255,6 +255,9 @@ impl Section {
     pub fn plain(rows: Vec<Row>) -> Self {
         Section { label: None, note: None, rows, bare: None, above: None }
     }
+    pub fn fork(label_key: &str, rows: Vec<Row>) -> Self {
+        Section { label: Some(crate::i18n::ft(label_key)), ..Section::plain(rows) }
+    }
     pub fn bare(el: impl IntoElement) -> Self {
         Section {
             label: None,

@@ -23,7 +23,7 @@ use crate::devicelink::{LinkCommand, LinkSession, Publish, RemoteView};
 use crate::discord::DiscordHandle;
 use crate::equalizer::Equalizer;
 use crate::host::App;
-use crate::listentogether::{LtSession, SyncCommand};
+use crate::listentogether::{LtSession, SyncCommand, ALWAYS_HOST_KEY};
 use crate::media::MediaHandle;
 use crate::orchestrator::{Orchestrator, PlaybackData, PlaybackPing, ResolveError};
 use crate::watchtime::{Target, Watch};
@@ -4435,7 +4435,7 @@ impl AppState {
         reverb: player::Reverb,
     ) -> Result<(), String> {
         let _effects = self.playback_effects.lock().await;
-        if self.lt.in_room().await && speed != 1.0 {
+        if self.lt.is_shared().await && speed != 1.0 {
             return Err("Tempo cannot be changed during shared listening".into());
         }
         self.apply_playback_params(speed, semitones, reverb).await
@@ -4463,7 +4463,7 @@ impl AppState {
     async fn reset_tempo(&self, live: bool) -> Result<(), String> {
         let _effects = self.playback_effects.lock().await;
         let (speed, semitones, reverb) = self.player.playback_params();
-        if speed != 1.0 && (live || self.lt.in_room().await) {
+        if speed != 1.0 && (live || self.lt.is_shared().await) {
             self.apply_playback_params(1.0, semitones, reverb).await?;
         }
         Ok(())
@@ -4579,13 +4579,14 @@ impl AppState {
     }
 
     async fn apply_external_audio(self: &Arc<Self>, active: bool) {
-        // A host's pause would stop the whole Listen Together room, and while the bar shows another
-        // device this desktop's player is not what the user is controlling.
-        if self.lt.in_room().await || self.showing_remote() {
+        // While the bar shows another device this desktop's player is not what the user is
+        // controlling.
+        if self.lt.is_guest().await || self.showing_remote() {
             return;
         }
         if active {
-            if self.player.is_idle() || self.player.is_paused() {
+            // A host's pause would stop the whole Listen Together room.
+            if self.lt.is_shared().await || self.player.is_idle() || self.player.is_paused() {
                 return;
             }
             self.auto_paused.store(true, Ordering::Relaxed);
@@ -4703,6 +4704,25 @@ impl AppState {
         if let Some(d) = &self.discord {
             d.set_config(crate::discord::RpcConfig::parse(Some(json)));
         }
+    }
+
+    pub async fn lt_forward_room_link(&self) {
+        let Some(discord) = &self.discord else { return };
+        let mut link = self.lt.subscribe_advertised_link();
+        loop {
+            discord.set_room_link(link.borrow_and_update().clone());
+            if link.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    pub async fn lt_set_always_host(&self, username: Option<String>) {
+        match &username {
+            Some(name) => self.db.set_setting(ALWAYS_HOST_KEY, name),
+            None => self.db.delete_setting(ALWAYS_HOST_KEY),
+        }
+        self.lt.set_always_host(username).await;
     }
 
     /// The position of the audio being heard, read from mpv this instant, with the wall-clock time
@@ -5775,32 +5795,30 @@ impl AppState {
                 self.apply_crossfade().await;
                 self.lt_host_seed().await
             }
-            // Role already flipped; nothing to undo. Not always a *leave*: a promotion to host
-            // sends one too, which is why `apply_crossfade` re-reads the role instead of
-            // assuming this means the room is over.
-            SyncCommand::Release => {
-                let left = !self.lt.in_room().await;
+            SyncCommand::SharingStarted => {
+                self.apply_crossfade().await;
+                let position_ms = (self.current_position() * 1000.0) as i64;
+                self.lt.broadcast_playback(Playback::at(PlaybackKind::Seek, position_ms)).await;
+            }
+            SyncCommand::SharingStopped => {
+                self.apply_crossfade().await;
+            }
+            SyncCommand::LeftRoom => {
                 {
                     let mut q = self.queue.lock().await;
-                    q.room_shuffle = false;
-                    // A promoted guest keeps the room's repeat, which it plays on with.
-                    if let Some(own) = q.own_repeat.take().filter(|_| left) {
+                    if let Some(own) = q.own_repeat.take() {
                         q.repeat = own;
                         let _ = self.player.set_loop_file(self.loops_file(own));
                     }
                 }
-                self.emit_queue().await;
-                // Guests never prime, so whoever stops being one (promoted, or out of the room)
-                // has no gapless next track, and a new host's first track change would otherwise
-                // be a reload with a gap. A crossfade flip already primes; priming again here
-                // would run two at once (`resolve` has no in flight dedupe).
-                if !self.apply_crossfade().await {
-                    self.prime_lookahead(self.generation.load(Ordering::SeqCst)).await;
-                }
+                self.lt_stop_following().await;
+            }
+            SyncCommand::BecameHost => {
+                // A promoted guest keeps the room's repeat, which it plays on with.
+                self.queue.lock().await.own_repeat = None;
+                self.lt_stop_following().await;
                 // A new host's shuffle and repeat, which the guests still show as the last one's.
-                if self.lt.is_host().await {
-                    self.lt_broadcast_queue().await;
-                }
+                self.lt_broadcast_queue().await;
             }
             SyncCommand::ApplyState(state) => {
                 self.apply_crossfade().await;
@@ -5828,6 +5846,18 @@ impl AppState {
             SyncCommand::Modes { shuffle, repeat } => self.lt_apply_modes(shuffle, &repeat).await,
             SyncCommand::GuestAdd { track } => self.lt_enqueue_track(track).await,
             SyncCommand::GuestControl(action) => self.lt_guest_control(action).await,
+        }
+    }
+
+    async fn lt_stop_following(self: &Arc<Self>) {
+        self.queue.lock().await.room_shuffle = false;
+        self.emit_queue().await;
+        // Guests never prime, so whoever stops being one (promoted, or out of the room)
+        // has no gapless next track, and a new host's first track change would otherwise
+        // be a reload with a gap. A crossfade flip already primes; priming again here
+        // would run two at once (`resolve` has no in flight dedupe).
+        if !self.apply_crossfade().await {
+            self.prime_lookahead(self.generation.load(Ordering::SeqCst)).await;
         }
     }
 
@@ -6098,15 +6128,14 @@ impl AppState {
         self.link.publish(v);
     }
 
-    /// Put the user's crossfade setting on the player, unless we are in a Listen Together room or
+    /// Put the user's crossfade setting on the player, unless a Listen Together room is shared or
     /// a lyrics page holds it off.
     ///
     /// Crossfading is two decks overlapping; the sync protocol carries one track and one position,
     /// so there is no way to tell a guest that a transition is under way. A host who fades sends
     /// its `ChangeTrack` when the *overlap* starts (`crates/player`'s `start_crossfade`), which is
     /// up to ten seconds before that track stops being audible here, so everyone else's song
-    /// changes while the host is still hearing the last one. Suspend it for the length of the room
-    /// and put the setting back on the way out; nothing in the database is touched.
+    /// changes while the host is still hearing the last one. Nothing in the database is touched.
     ///
     /// The lyric editor and /review suspend it the same way, through [`Self::crossfade_hold`]
     /// (#694): a fade starts the next song in the last seconds, where the last lines are.
@@ -6126,7 +6155,7 @@ impl AppState {
     /// way (spawned: callers don't wait on a resolve).
     pub async fn apply_crossfade(self: &Arc<Self>) -> bool {
         let _turn = self.crossfade_apply.lock().await;
-        let held = self.crossfade_hold.load(Ordering::SeqCst) || self.lt.in_room().await;
+        let held = self.crossfade_hold.load(Ordering::SeqCst) || self.lt.is_shared().await;
         let secs = if held { None } else { saved_crossfade(&self.db) };
         // On a flip, the next track was primed (or refused) for the other mode. Turning it off
         // drops the idle deck's preload while `lookahead_loaded` still names that track, so at
@@ -6458,7 +6487,7 @@ impl AppState {
             }
             return;
         }
-        let items = match self.lt.is_host().await {
+        let items = match self.lt.is_shared().await {
             false => items,
             true => {
                 let by = self.lt.my_username().await.unwrap_or_else(|| "Host".into());

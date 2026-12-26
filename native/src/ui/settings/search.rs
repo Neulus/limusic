@@ -389,6 +389,8 @@ const TABLE: &[(Tab, Option<&str>, &[R])] = &[
             ("settings.discord.enable", Some("settings.discord.enable_hint"), None),
             ("settings.discord.show_paused", Some("settings.discord.show_paused_hint"), None),
             ("settings.discord.hide_details", Some("settings.discord.hide_details_hint"), None),
+            ("dialogs.listen_together.your_name", None, None),
+            ("dialogs.listen_together.auto_admit", None, None),
         ],
     ),
     (
@@ -815,6 +817,7 @@ mod tests {
     fn every_row_is_indexed() {
         let src = [
             include_str!("general.rs"),
+            include_str!("always_host.rs"),
             include_str!("appearance.rs"),
             include_str!("playback.rs"),
             include_str!("vocals.rs"),

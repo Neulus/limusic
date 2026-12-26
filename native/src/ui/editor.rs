@@ -314,10 +314,14 @@ impl Editor {
             cx.observe(&panels, |this, _, cx| this.sync_active(cx)),
             // A room ended: the tempo it held is the editor's again.
             cx.observe(&super::together::model(cx), |this, lt, cx| {
-                if this.blocked == Some(Blocked::Room) && !lt.read(cx).in_room() {
-                    this.blocked = None;
-                    this.sync_active(cx);
-                    cx.notify();
+                match (this.blocked, lt.read(cx).is_shared()) {
+                    (Some(Blocked::Room), false) => {
+                        this.blocked = None;
+                        this.sync_active(cx);
+                        cx.notify();
+                    }
+                    (None, true) if this.engaged && this.speed != 1. => this.yield_to_room(cx),
+                    (None | Some(Blocked::Room | Blocked::Remote), _) => {}
                 }
             }),
         ];
@@ -558,12 +562,8 @@ impl Editor {
                 if quiet {
                     return;
                 }
-                if super::together::model(cx).read(cx).in_room() {
-                    // A room keeps everyone on one clock: the editor waits for it to end.
-                    this.blocked = Some(Blocked::Room);
-                    this.engaged = false;
-                    this.home_speed = None;
-                    cx.notify();
+                if super::together::model(cx).read(cx).is_shared() {
+                    this.yield_to_room(cx);
                 } else {
                     // Any other refusal is the engine's to word; blaming a room locked the
                     // editor for good when the saved tempo was the one refused.
@@ -571,6 +571,14 @@ impl Editor {
                 }
             },
         );
+    }
+
+    fn yield_to_room(&mut self, cx: &mut Context<Self>) {
+        // A room keeps everyone on one clock: the editor waits for it to end.
+        self.blocked = Some(Blocked::Room);
+        self.engaged = false;
+        self.home_speed = None;
+        cx.notify();
     }
 
     fn commit_speed(&mut self, v: f32, cx: &mut Context<Self>) {

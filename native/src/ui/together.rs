@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::tracks::Hi;
 use super::widgets::{button, ghost, icon, icon_button, thumb};
 use super::{covers, motion, nav, toast};
-use crate::i18n::{t, tf};
+use crate::i18n::{ft, t, tf};
 use crate::theme;
 
 /// The room as the engine last described it (`LtSession::snapshot`, the `lt-state` event).
@@ -42,8 +42,30 @@ impl Lt {
     pub fn edits_queue(&self) -> bool {
         !self.is_guest() || self.0["guestControl"].as_bool() == Some(true)
     }
-    pub fn in_room(&self) -> bool {
+    fn in_room(&self) -> bool {
         self.role() != "none"
+    }
+    pub fn is_shared(&self) -> bool {
+        self.0["shared"] == true
+    }
+    fn awaiting_guests(&self) -> bool {
+        self.0["awaitingGuests"] == true
+    }
+    fn room_in_use(&self) -> bool {
+        self.in_room() && !self.awaiting_guests()
+    }
+    pub fn shows_dot(&self) -> bool {
+        let joins = self.0["pendingJoins"].as_array().is_some_and(|joins| !joins.is_empty());
+        self.room_in_use() || joins
+    }
+    pub fn always_host_as(&self) -> Option<&str> {
+        self.0["alwaysHostAs"].as_str()
+    }
+    pub fn is_advertised(&self) -> bool {
+        self.0["roomAdvertised"] == true
+    }
+    pub fn auto_admits(&self) -> bool {
+        self.0["autoAdmit"] == true
     }
 }
 
@@ -81,11 +103,11 @@ pub fn on_event(name: &str, v: &Value, cx: &mut App) {
     }
 }
 
-/// The titlebar's button: the dialog, in the primary with a green dot while in a room. The web's
+/// The titlebar's button: the dialog, in the primary with a green dot while `shows_dot`. The web's
 /// dot also pings forever; here it stands still, since a ping would draw the window every frame
 /// for as long as the room lasts.
 pub fn title_button(cx: &App) -> impl IntoElement {
-    let on = model(cx).read(cx).in_room();
+    let on = model(cx).read(cx).shows_dot();
     motion::hovered("title-lt", move |h, _, cx| {
         let theme = cx.theme();
         let fg = if on {
@@ -132,23 +154,22 @@ pub fn open(window: &mut Window, cx: &mut App) {
     open_with(None, window, cx)
 }
 
-/// A room link from outside the dialog (the Ctrl+K palette): the dialog with its Join form filled
-/// in, as the web's `openRoom`. The click on Join stays the user's. Already in a room, the dialog
-/// shows that room, and says so when the link was for another.
 pub fn open_invite(link: String, window: &mut Window, cx: &mut App) {
-    let lt = model(cx);
-    let (in_room, waiting) = {
-        let l = lt.read(cx);
-        (l.in_room(), l.0["requesting"].as_bool() == Some(true))
+    let code = invite::parse_link(&link).map(|i| i.code).unwrap_or_default();
+    let (inside, busy) = {
+        let lt = model(cx).read(cx);
+        let inside = lt.str("roomCode").eq_ignore_ascii_case(&code);
+        (inside, lt.room_in_use() || lt.0["requesting"] == true)
     };
-    if !in_room && !waiting {
-        return open_with(Some(link), window, cx);
-    }
-    let code = invite::parse_link(&link).map(|i| i.code.to_uppercase()).unwrap_or_default();
-    if lt.read(cx).str("roomCode").to_uppercase() != code {
-        toast::error(cx, t("dialogs.listen_together.err_already_in_room"));
-    }
-    open_with(None, window, cx)
+    let invite = match (inside, busy) {
+        (true, _) => None,
+        (false, true) => {
+            toast::error(cx, t("dialogs.listen_together.err_already_in_room"));
+            None
+        }
+        (false, false) => Some(link),
+    };
+    open_with(invite, window, cx)
 }
 
 fn open_with(invite: Option<String>, window: &mut Window, cx: &mut App) {
@@ -174,6 +195,15 @@ pub(super) const NAME_KEY: &str = "native_lt_name";
 /// The web's `maxlength` on the name.
 pub(super) const NAME_MAX: usize = 24;
 
+pub(super) fn name_input(name: String, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t("dialogs.listen_together.your_name_placeholder"))
+            .validate(|s, _| s.chars().count() <= NAME_MAX)
+            .default_value(name)
+    })
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Copied {
     Code,
@@ -192,8 +222,6 @@ struct Together {
     copy_gen: u64,
     /// The waiting loader's cycle.
     since: Instant,
-    /// The room's server as last seen, to tell an edited server field from a stale one.
-    last_server: String,
     _subs: Vec<Subscription>,
 }
 
@@ -202,12 +230,8 @@ impl Together {
         let st = nav::state(cx);
         let lt = model(cx);
         let saved = st.db.get_setting(NAME_KEY).unwrap_or_default();
-        let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t("dialogs.listen_together.your_name_placeholder"))
-                .validate(|s, _| s.chars().count() <= NAME_MAX)
-                .default_value(saved.clone())
-        });
+        let name = name_input(saved.clone(), window, cx);
+        let invited = given.is_some();
         let invite = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t("dialogs.listen_together.invite_placeholder"))
@@ -218,20 +242,9 @@ impl Together {
         let server = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t("dialogs.listen_together.sync_server_placeholder"))
-                .default_value(url.clone())
+                .default_value(url)
         });
-        // The server field follows the room's server (a self-hosted invite joined, then left)
-        // unless it was typed in since: Start would otherwise save what it last showed.
-        let mut subs = vec![cx.observe_in(&lt, window, |this: &mut Self, lt, window, cx| {
-            let url = lt.read(cx).str("serverUrl").to_owned();
-            if url != this.last_server {
-                if this.server.read(cx).value() == this.last_server {
-                    this.server.update(cx, |i, cx| i.set_value(url.clone(), window, cx));
-                }
-                this.last_server = url;
-            }
-            cx.notify();
-        })];
+        let mut subs = vec![cx.observe(&lt, |_, _, cx| cx.notify())];
         // Enter submits, as the web's forms do; the server field's "Use the default" follows it.
         for input in [&name, &invite, &server] {
             subs.push(cx.subscribe(input, |this, _, ev: &InputEvent, cx| match ev {
@@ -242,9 +255,10 @@ impl Together {
         }
         let first = if saved.is_empty() { &name } else { &invite };
         first.update(cx, |i, cx| i.focus(window, cx));
-        Together {
+        let hosting = !invited && lt.read(cx).role() == "host";
+        let mut this = Together {
             lt,
-            hosting: false,
+            hosting,
             name,
             invite,
             server,
@@ -253,9 +267,18 @@ impl Together {
             copied: None,
             copy_gen: 0,
             since: Instant::now(),
-            last_server: url,
             _subs: subs,
+        };
+        if invited && !saved.is_empty() && this.invited_to_known_server(cx) {
+            this.submit(cx);
         }
+        this
+    }
+
+    fn invited_to_known_server(&self, cx: &App) -> bool {
+        let Some(room) = invite::parse(&self.invite.read(cx).value()) else { return false };
+        let server = self.normalize(&room.server, cx);
+        server.is_empty() || server == self.lt.read(cx).str("serverUrl")
     }
 
     fn default_server(&self, cx: &App) -> String {
@@ -273,7 +296,7 @@ impl Together {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.lt.read(cx).in_room() {
+        if self.busy || self.lt.read(cx).room_in_use() {
             return;
         }
         let Some(name) = self.checked_name(cx) else { return };
@@ -302,7 +325,7 @@ impl Together {
         Some(name)
     }
 
-    /// Host (`code` None) or join, on `server`, saving both as the Tauri commands do.
+    /// Host (`code` None), saving `server` as the Tauri command does, or join on it.
     fn start(
         &mut self,
         name: String,
@@ -318,13 +341,15 @@ impl Together {
             cx,
             async move {
                 st.db.set_setting(NAME_KEY, &name);
-                if server != current {
-                    st.db.set_setting("lt_server_url", &server);
-                    st.lt.set_server_url(server).await;
-                }
                 match code {
-                    Some(code) => st.lt.join_room(code, name).await,
-                    None => st.lt.create_room(name).await,
+                    Some(code) => st.lt.join_room(server, code, name).await,
+                    None => {
+                        if server != current {
+                            st.db.set_setting("lt_server_url", &server);
+                            st.lt.set_server_url(server).await;
+                        }
+                        st.lt.create_room(name).await
+                    }
                 }
             },
             |this, _, cx| {
@@ -336,7 +361,7 @@ impl Together {
 
     fn copy(&mut self, what: Copied, cx: &mut Context<Self>) {
         let lt = self.lt.read(cx);
-        let (server, code) = (lt.str("serverUrl"), lt.str("roomCode"));
+        let (server, code) = (lt.str("roomServerUrl"), lt.str("roomCode"));
         let text = match what {
             Copied::Code => invite::make(server, code),
             Copied::Link => invite::make_link(server, code),
@@ -415,9 +440,10 @@ impl Render for Together {
         let snap = self.lt.read(cx).0.clone();
         let in_room = snap["role"].as_str().unwrap_or("none") != "none";
         let waiting = snap["requesting"].as_bool() == Some(true) && !in_room;
+        let show_room = in_room && (self.hosting || !self.lt.read(cx).awaiting_guests());
         if waiting {
             self.waiting(&snap, window, cx).into_any_element()
-        } else if in_room {
+        } else if show_room {
             self.room(&snap, window, cx).into_any_element()
         } else {
             self.setup(cx).into_any_element()
@@ -473,10 +499,7 @@ impl Together {
             .w_full()
             .selected_index(self.hosting as usize)
             .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                this.hosting = *ix == 1;
-                let field = if this.hosting { &this.name } else { &this.invite };
-                field.update(cx, |i, cx| i.focus(window, cx));
-                cx.notify();
+                this.open_tab(*ix == 1, window, cx);
             }))
             .child(
                 Tab::new().cursor_pointer().flex_1().label(t("dialogs.listen_together.join_tab")),
@@ -716,7 +739,7 @@ impl Together {
         } else {
             "dialogs.listen_together.listening"
         });
-        let server = snap["serverUrl"].as_str().unwrap_or_default();
+        let server = snap["roomServerUrl"].as_str().unwrap_or_default();
         let code = snap["roomCode"].as_str().unwrap_or("······");
         let custom = !server.is_empty();
         let copy_key = if custom {
@@ -1082,7 +1105,14 @@ impl Together {
         )
     }
 
-    fn footer(&self, snap: &Value, host: bool, cx: &App) -> Div {
+    fn open_tab(&mut self, hosting: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.hosting = hosting;
+        let field = if hosting { &self.name } else { &self.invite };
+        field.update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
+    }
+
+    fn footer(&self, snap: &Value, host: bool, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let (fg, muted, border) = (theme.foreground, theme.muted_foreground, theme.border);
         let switch = |id: &'static str, key: &str, on: bool, f: fn(bool) -> SetFlag| {
@@ -1093,16 +1123,17 @@ impl Together {
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(muted)
-                .child(Switch::new(id).checked(on).small().on_click(move |&on, _, cx| {
-                    let flag = f(on);
-                    run(cx, move |st| async move { flag.apply(&st).await })
-                }))
-                .child(t(key))
+                .child(
+                    Switch::new(id).checked(on).small().on_click(move |&on, _, cx| f(on).save(cx)),
+                )
+                .child(div().min_w_0().child(t(key)))
         };
         let left = if host {
             // Both remembered across rooms. Turning auto-admit on also lets in whoever is waiting;
             // guests' controls run on this app, which stays the room's clock.
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -1128,32 +1159,52 @@ impl Together {
                 .on_click(|_, _, cx| run(cx, |st| async move { st.lt.request_sync().await }))
                 .into_any_element()
         };
+        let right = if self.lt.read(cx).awaiting_guests() {
+            button("lt-join-other")
+                .outline()
+                .px_3()
+                .label(ft("listen_along.join_other"))
+                .on_click(cx.listener(|this, _, window, cx| this.open_tab(false, window, cx)))
+        } else {
+            destructive(button("lt-leave"), cx)
+                .px_3()
+                .icon(Icon::new(Hi("Logout01Icon")))
+                .label(t("dialogs.listen_together.leave"))
+                .on_click(|_, _, cx| leave(cx))
+        };
         div()
             .flex()
             .items_center()
+            .justify_between()
             .gap_2()
             .border_t_1()
             .border_color(border)
             .pt_3()
             .child(left)
-            .child(div().flex_1())
-            .child(
-                destructive(button("lt-leave"), cx)
-                    .px_3()
-                    .icon(Icon::new(Hi("Logout01Icon")))
-                    .label(t("dialogs.listen_together.leave"))
-                    .on_click(|_, _, cx| leave(cx)),
-            )
+            .child(right.flex_none())
     }
 }
 
+pub(super) fn set_always_host(username: Option<String>, cx: &App) {
+    run(cx, move |st| async move {
+        if let Some(name) = &username {
+            st.db.set_setting(NAME_KEY, name);
+        }
+        st.lt_set_always_host(username).await
+    });
+}
+
 /// The host's two switches, saved as the Tauri commands save them.
-enum SetFlag {
+pub(super) enum SetFlag {
     AutoAdmit(bool),
     AllowGuests(bool),
 }
 
 impl SetFlag {
+    pub(super) fn save(self, cx: &App) {
+        run(cx, move |st| async move { self.apply(&st).await });
+    }
+
     async fn apply(self, st: &limusic_core::state::AppState) {
         let flag = |on: bool| if on { "1" } else { "0" };
         match self {

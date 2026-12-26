@@ -12,6 +12,13 @@
 		"title": "Song in the menu bar",
 		"title_hint": "Show the current song next to the menu bar icon."
 	},
+	"listen_along": {
+		"section": "Listen along",
+		"always_host": "Always host a room",
+		"always_host_hint": "Keep a Listen Together room open while Limusic runs, with a \"Listen along\" button for it on your Discord card. Clicking it opens the room in your friend's Limusic. It goes first, so only one of the buttons below still fits.",
+		"auto_admit_hint": "When off, you let in each person who clicks the button.",
+		"join_other": "Join another room"
+	},
 	"ai": {
 		"tab": "AI translation",
 		"tab_hint": "Translate lyrics with your AI account or API key.",

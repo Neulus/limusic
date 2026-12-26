@@ -197,8 +197,13 @@ pub fn build(
     let lt_url = db.get_setting("lt_server_url").unwrap_or_default();
     let lt_auto_admit = db.get_setting("lt_auto_admit").as_deref() == Some("1");
     let lt_allow_guests = db.get_setting("lt_guest_control").as_deref() == Some("1");
-    let (lt, lt_sync_rx) =
-        listentogether::LtSession::new(front.clone(), lt_url, lt_auto_admit, lt_allow_guests);
+    let (lt, lt_sync_rx) = listentogether::LtSession::new(
+        front.clone(),
+        lt_url,
+        lt_auto_admit,
+        lt_allow_guests,
+        db.get_setting(listentogether::ALWAYS_HOST_KEY),
+    );
     // Device link: opens a socket only once the user has linked a device.
     let (link, link_rx) = devicelink::LinkSession::new(front.clone(), db.clone());
 
@@ -290,6 +295,10 @@ impl Engine {
                 }
             });
         }
+        {
+            let st = app_state.clone();
+            rt::spawn(async move { st.lt_forward_room_link().await });
+        }
 
         // Bridge: apply what the device link asks of the player (remote controls, pause on a
         // takeover by another device).
@@ -308,6 +317,7 @@ impl Engine {
             let st = app_state.clone();
             rt::spawn(async move {
                 st.restore_queue().await;
+                st.lt.ensure_own_room().await;
                 st.play_on_start().await;
             });
         }

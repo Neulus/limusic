@@ -281,8 +281,7 @@ pub(super) fn launch(args: &[String]) -> Launch {
 }
 
 /// Open what a link points at (`LinkDialog`'s `open`): a song does what `how` says; a page opens; a
-/// room link fills in Listen Together's Join form and leaves the click on Join to the user, since
-/// joining hands the host the player.
+/// room link goes to Listen Together.
 pub(super) fn open_link(link: Link, how: How, window: &mut Window, cx: &mut App) {
     let target = match link {
         Link::Room(text) => return together::open_invite(text, window, cx),
