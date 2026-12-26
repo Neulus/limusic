@@ -119,7 +119,7 @@ in front of it the same way as the Listen Together relay (Cloudflare Tunnel, Tai
 
 - `gpui` (this one): the app in `native/`, upstream's `dev`. Upstream took the Tauri app out of `dev`
   in 2.0.0-beta.4, and so does this branch.
-- `master`: the Tauri app, upstream's `master` (their `classic`), with its own releases (`vX.Y.Z`).
+- `master`: the Tauri app, upstream's `classic`, with its own releases (`vX.Y.Z`).
 
 ```bash
 git switch gpui
