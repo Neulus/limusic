@@ -133,7 +133,7 @@ fn time_readings(lyrics: &mut Lyrics) {
 
 /// Cuts `reading` at each word's end, matching letters only (spaces and punctuation fall to the
 /// word before). `None` when the words don't spell the reading.
-fn time_reading(
+pub(crate) fn time_reading(
     reading: &str,
     words: &[LyricWord],
     parts: &[Option<String>],

@@ -18,10 +18,7 @@ export interface StreamLineUpdate {
   text: string | null;
 }
 
-export interface StreamProgressEvent {
-  updates?: StreamLineUpdate[];
-  reset?: boolean;
-}
+export type StreamProgressEvent = { updates: StreamLineUpdate[] } | { resetFrom: number };
 
 export interface TranslateRequest {
   targetCode: string;
@@ -29,13 +26,17 @@ export interface TranslateRequest {
   title: string;
   artist: string;
   lines: string[];
+  wantPairs: boolean;
   reasoningEffort?: string;
   offset?: number;
   onProgress?: (event: StreamProgressEvent) => void;
 }
 
+export type WordPair = [original: string, translated: string];
+
 export interface TranslateResult {
   lines: (string | null)[];
+  pairs: WordPair[][];
   usage: { input: number; output: number; cost: number };
 }
 
@@ -88,7 +89,18 @@ function targetLabel(targetName: string, targetCode: string): string {
   return native ? `${targetName} (${native}, ${targetCode})` : `${targetName} (${targetCode})`;
 }
 
-export function systemPrompt(targetName: string, targetCode: string): string {
+const LINES_REPLY = [
+  'Reply with a single JSON object and nothing else (no markdown fences): {"lines": {"1": "...", "2": null, ...}}. Include every line number "1" through "N" as a string key in order; each value is the translation of line [i] as a string, or null.',
+];
+
+const ALIGNED_REPLY = [
+  'Reply with a single JSON object and nothing else (no markdown fences): {"lines": {"1": "...", "2": null, ...}, "align": {"1": [["...", "..."], ["...", "..."]], ...}}.',
+  '- "lines" includes every line number "1" through "N" as a string key in order; each value is the finished translation of line [i] as a string, or null.',
+  '- "align" comes after every translation is finished and has an entry for each line that is not null: [original piece, translated piece] pairs in the order of the ORIGINAL line. Each piece is a word or short phrase with its particles, endings, articles and punctuation still attached; the second one is the exact words of your translation that carry its meaning. The translation often says things in a different order than the original; that is expected, so pair by meaning, never by position, and never change a translation to fit. The original pieces joined give the whole line, and every word of the translation is used once, copied exactly.',
+  'For example, "雨が止んだら" translated as "비가 그치면" gives [["雨が", "비가"], ["止んだら", "그치면"]], and "I still love the rain" translated as "난 아직도 비를 사랑해" gives [["I", "난"], ["still", "아직도"], ["love", "사랑해"], ["the rain", "비를"]]: the pairs follow the original, so there the Korean words appear out of order.',
+];
+
+export function systemPrompt(targetName: string, targetCode: string, pairs: boolean): string {
   const target = targetLabel(targetName, targetCode);
   return [
     `You are an expert literary translator of song lyrics into ${target}.`,
@@ -102,8 +114,13 @@ export function systemPrompt(targetName: string, targetCode: string): string {
     `- Use null for a line that needs no translation: pure vocables or sounds (oh, ooh, la la la, na na, yeah yeah, hey), or a line already entirely in ${targetName}. In a line that mixes languages, translate the parts that are not ${targetName}.`,
     "- Output only the translation itself in each value: no line numbers, notes, romanization, explanations or surrounding quotation marks.",
     "",
-    'Reply with a single JSON object and nothing else (no markdown fences): {"lines": {"1": "...", "2": null, ...}}. Include every line number "1" through "N" as a string key in order; each value is the translation of line [i] as a string, or null.',
+    ...(pairs ? ALIGNED_REPLY : LINES_REPLY),
   ].join("\n");
+}
+
+function replyShape(count: number, pairs: boolean): string {
+  const keys = count === 1 ? '{"1": ...}' : `{"1": ..., ..., "${count}": ...}`;
+  return pairs ? `{"lines": ${keys}, "align": ${keys}}` : `{"lines": ${keys}}`;
 }
 
 export function userPrompt(request: TranslateRequest, sent: readonly string[]): string {
@@ -111,8 +128,6 @@ export function userPrompt(request: TranslateRequest, sent: readonly string[]): 
     .filter(Boolean)
     .join(" ");
   const target = targetLabel(request.targetName, request.targetCode);
-  const example =
-    sent.length === 1 ? '{"lines": {"1": ...}}' : `{"lines": {"1": ..., ..., "${sent.length}": ...}}`;
   return [
     `Song: ${song || "(unknown)"}`,
     `Target language: ${request.targetName} (${request.targetCode})`,
@@ -120,7 +135,7 @@ export function userPrompt(request: TranslateRequest, sent: readonly string[]): 
     "",
     ...sent.map((line, index) => `[${index + 1}] ${line}`),
     "",
-    `Reply with ${example} containing every key from "1" to "${sent.length}" (exactly ${sent.length} entries), translated strictly into ${target}.`,
+    `Reply with ${replyShape(sent.length, request.wantPairs)} containing every key from "1" to "${sent.length}" (exactly ${sent.length} entries), translated strictly into ${target}.`,
   ].join("\n");
 }
 
@@ -162,25 +177,22 @@ function readJsonString(body: string, pos: number): { value: string; next: numbe
   }
 }
 
+const ENTRY_END = {
+  "]": /\s*(?:,\s*(?:["\]]|null)|\])/y,
+  "}": /\s*(?:,\s*(?:"(?:[^"\\]|\\.)*"\s*:|\})|\})/y,
+};
+
 /** Reads a completed `string | null` JSON value at `pos`. */
 function readJsonStringOrNull(
   body: string,
   pos: number,
   closingChar: "]" | "}",
 ): { value: string | null; next: number } | undefined {
-  const len = body.length;
-  if (pos >= len) return undefined;
-  if (body[pos] === '"') {
-    return readJsonString(body, pos);
-  }
-  if (body.startsWith("null", pos)) {
-    const after = pos + 4;
-    if (after >= len) return undefined;
-    const nextChar = body[after]!;
-    if (nextChar !== "," && nextChar !== closingChar && !/\s/.test(nextChar)) return undefined;
-    return { value: null, next: after };
-  }
-  return undefined;
+  const value = body.startsWith("null", pos) ? { value: null, next: pos + 4 } : readJsonString(body, pos);
+  if (!value) return undefined;
+  const end = ENTRY_END[closingChar];
+  end.lastIndex = value.next;
+  return end.test(body) ? value : undefined;
 }
 
 function parseLineKey(key: string): number | undefined {
@@ -193,10 +205,10 @@ function parseLineKey(key: string): number | undefined {
 /**
  * Incrementally extracts already-completed `{ index, text }` entries from a streaming
  * keyed JSON response (`{"lines": {"1": "...", "2": null}}` or `{"1": "..."}`) as well as
- * legacy array responses (`{"lines": [...]}` or `[...]`). Incomplete trailing entries are
- * ignored until their closing quote/delimiter arrives.
+ * legacy array responses (`{"lines": [...]}` or `[...]`). A trailing entry is ignored until the
+ * next one, or the end of the lines (`closed`), arrives.
  */
-export function extractCompletedEntries(text: string): ExtractedEntry[] {
+export function extractCompletedEntries(text: string): { entries: ExtractedEntry[]; closed: boolean } {
   const body = text.replace(/^\s*```[a-z]*\s*/i, "");
   const linesObj = /"lines"\s*:\s*\{/.exec(body);
   const linesArr = /"lines"\s*:\s*\[/.exec(body);
@@ -224,29 +236,29 @@ export function extractCompletedEntries(text: string): ExtractedEntry[] {
       }
     }
   }
-  if (!mode || pos === -1) return [];
+  const entries: ExtractedEntry[] = [];
+  if (!mode || pos === -1) return { entries, closed: false };
 
-  const out: ExtractedEntry[] = [];
   const len = body.length;
 
   if (mode === "array") {
-    let idx = 0;
     while (pos < len) {
       while (pos < len && /[\s,]/.test(body[pos]!)) pos++;
-      if (pos >= len || body[pos] === "]") break;
+      if (body[pos] === "]") return { entries, closed: true };
       const val = readJsonStringOrNull(body, pos, "]");
       if (!val) break;
-      out.push({ index: idx++, text: val.value });
+      entries.push({ index: entries.length, text: val.value });
       pos = val.next;
     }
-    return out;
+    return { entries, closed: false };
   }
 
   while (pos < len) {
     while (pos < len && /[\s,]/.test(body[pos]!)) pos++;
-    if (pos >= len || body[pos] === "}") break;
+    if (body[pos] === "}") return { entries, closed: true };
     const keyToken = readJsonString(body, pos);
     if (!keyToken) break;
+    if (keyToken.value === "align") return { entries, closed: true };
     pos = keyToken.next;
     while (pos < len && /\s/.test(body[pos]!)) pos++;
     if (pos >= len || body[pos] !== ":") break;
@@ -257,10 +269,10 @@ export function extractCompletedEntries(text: string): ExtractedEntry[] {
     pos = val.next;
     const lineNum = parseLineKey(keyToken.value);
     if (lineNum !== undefined) {
-      out.push({ index: lineNum - 1, text: val.value });
+      entries.push({ index: lineNum - 1, text: val.value });
     }
   }
-  return out;
+  return { entries, closed: false };
 }
 
 interface ScriptCounts {
@@ -540,12 +552,14 @@ export function parseReply(text: string, sent: readonly string[]): ParseReplyRes
   const end = Math.max(body.lastIndexOf("}"), body.lastIndexOf("]"));
   if (start === -1 || end < start) {
     const reason = "the reply did not contain a JSON object";
-    return { ok: false, reason, detail: "Your reply did not contain a JSON object." };
+    return completedLines(text, sent) ?? { ok: false, reason, detail: "Your reply did not contain a JSON object." };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.slice(start, end + 1));
   } catch (error) {
+    const completed = completedLines(text, sent);
+    if (completed) return completed;
     const reason = `the reply was not valid JSON (${(error as Error).message})`;
     return { ok: false, reason, detail: `Your reply was not valid JSON: ${(error as Error).message}.` };
   }
@@ -594,6 +608,7 @@ export function parseReply(text: string, sent: readonly string[]): ParseReplyRes
   const badTypes: { line: number; got: string }[] = [];
 
   for (const [rawKey, value] of Object.entries(record)) {
+    if (rawKey === "align") continue;
     const num = parseLineKey(rawKey);
     if (num === undefined || num > sent.length) {
       unexpectedKeys.push(rawKey);
@@ -661,6 +676,45 @@ export function parseReply(text: string, sent: readonly string[]): ParseReplyRes
   return { ok: true, lines };
 }
 
+function completedLines(text: string, sent: readonly string[]): ParseReplyResult | undefined {
+  const { entries, closed } = extractCompletedEntries(text);
+  if (!closed) return undefined;
+  const lines = Object.fromEntries(entries.map((entry) => [entry.index + 1, entry.text]));
+  return parseReply(JSON.stringify({ lines }), sent);
+}
+
+const CUT_OFF: ParseReplyResult = {
+  ok: false,
+  reason: "the reply was cut off before the JSON was complete",
+  detail:
+    "Your previous reply was cut off before the JSON was complete. Reply with compact single-line JSON and no extra whitespace or commentary.",
+};
+
+const ALIGN_ENTRY = /"(\d+)"\s*:\s*(\[\s*\[(?:(?!"\d+"\s*:).)*?\]\s*\])/gs;
+
+function isPairOrHalf(value: unknown): value is [string | null, string | null] {
+  return Array.isArray(value) && value.length === 2 && value.every((side) => side === null || typeof side === "string");
+}
+
+function readPairs(json: string): WordPair[] {
+  try {
+    const pairs: unknown = JSON.parse(json);
+    if (!Array.isArray(pairs) || !pairs.every(isPairOrHalf)) return [];
+    return pairs.map(([original, translated]) => [original ?? "", translated ?? ""]);
+  } catch {
+    return [];
+  }
+}
+
+export function parsePairs(text: string, count: number): WordPair[][] {
+  const pairs = Array.from({ length: count }, (): WordPair[] => []);
+  for (const [, line, json] of text.matchAll(ALIGN_ENTRY)) {
+    const index = Number(line) - 1;
+    if (index in pairs) pairs[index] = readPairs(json!);
+  }
+  return pairs;
+}
+
 const VALID_THINKING_LEVELS: readonly ModelThinkingLevel[] = [
   "off",
   "minimal",
@@ -698,7 +752,10 @@ function failure(reply: AssistantMessage, status: number | undefined): RpcError 
   return new RpcError("provider_error", message);
 }
 
+const PAIRS_DEADLINE_MS = 150_000;
+
 export async function translate(models: Models, model: Model<Api>, request: TranslateRequest): Promise<TranslateResult> {
+  const deadline = Date.now() + PAIRS_DEADLINE_MS;
   const usage = { input: 0, output: 0, cost: 0 };
   const sentIndexes: number[] = [];
   request.lines.forEach((line, index) => {
@@ -706,7 +763,8 @@ export async function translate(models: Models, model: Model<Api>, request: Tran
   });
   const sent = sentIndexes.map((index) => request.lines[index]!.trim().replace(/\s+/gu, " "));
   const output: (string | null)[] = request.lines.map(() => null);
-  if (sent.length === 0) return { lines: output, usage };
+  const pairs: WordPair[][] = request.lines.map(() => []);
+  if (sent.length === 0) return { lines: output, pairs, usage };
 
   try {
     if (!(await models.checkAuth(model.provider))) {
@@ -718,26 +776,40 @@ export async function translate(models: Models, model: Model<Api>, request: Tran
   }
 
   const context: Context = {
-    systemPrompt: systemPrompt(request.targetName, request.targetCode),
+    systemPrompt: systemPrompt(request.targetName, request.targetCode, request.wantPairs),
     messages: [{ role: "user", content: userPrompt(request, sent), timestamp: Date.now() } satisfies UserMessage],
   };
   const reasoning = resolveReasoning(model, request.reasoningEffort);
   const offset = request.offset ?? 0;
   const target = targetLabel(request.targetName, request.targetCode);
   let lastReason = "";
+  const inTargetScript = (parsed: ParseReplyResult): ParseReplyResult => {
+    if (!parsed.ok || model.provider === "faux") return parsed;
+    const issue = diagnoseTargetScript(request.targetCode, request.targetName, parsed.lines, sent);
+    return issue ? { ok: false, ...issue } : parsed;
+  };
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (attempt > 0) {
-      request.onProgress?.({ reset: true });
+      request.onProgress?.({ resetFrom: offset });
     }
     let status: number | undefined;
     let reply: AssistantMessage | undefined;
+    let failed: RpcError | undefined;
     let streamedText = "";
+    let finished = false;
     const emitted = new Set<number>();
+    const pairing = new AbortController();
+    const stopNeedlessPairing = () => {
+      if (!request.wantPairs || !finished) return;
+      if (Date.now() >= deadline || !inTargetScript(parseReply(streamedText, sent)).ok) pairing.abort();
+    };
+    const timer = setTimeout(stopNeedlessPairing, deadline - Date.now());
     try {
       const stream = models.streamSimple(model, context, {
         reasoning,
         temperature: model.reasoning ? undefined : 0.3,
+        signal: pairing.signal,
         onResponse: (response) => {
           if (response.status >= 400 || status === undefined) status = response.status;
         },
@@ -745,63 +817,57 @@ export async function translate(models: Models, model: Model<Api>, request: Tran
       for await (const event of stream) {
         if (event.type === "text_delta") {
           streamedText += event.delta;
-          if (request.onProgress) {
-            const entries = extractCompletedEntries(streamedText);
-            const updates: StreamLineUpdate[] = [];
-            for (const entry of entries) {
-              if (entry.index < 0 || entry.index >= sent.length || emitted.has(entry.index)) continue;
-              emitted.add(entry.index);
-              updates.push({
-                index: offset + sentIndexes[entry.index]!,
-                text: cleanEntry(entry.text, sent[entry.index]!),
-              });
-            }
-            if (updates.length > 0) {
-              request.onProgress({ updates });
-            }
+          if (finished) continue;
+          const updates: StreamLineUpdate[] = [];
+          const { entries, closed } = extractCompletedEntries(streamedText);
+          for (const entry of entries) {
+            if (entry.index < 0 || entry.index >= sent.length || emitted.has(entry.index)) continue;
+            emitted.add(entry.index);
+            updates.push({
+              index: offset + sentIndexes[entry.index]!,
+              text: cleanEntry(entry.text, sent[entry.index]!),
+            });
           }
+          if (updates.length > 0) request.onProgress?.({ updates });
+          finished = closed;
+          stopNeedlessPairing();
         } else if (event.type === "done") {
           reply = event.message;
         } else if (event.type === "error") {
           reply = event.error;
         }
       }
-      if (!reply) reply = await stream.result();
+      reply ??= await stream.result();
     } catch (error) {
-      if (error instanceof ModelsError && (error.code === "auth" || error.code === "oauth")) {
-        throw new RpcError("auth_failed", error.message);
-      }
-      throw new RpcError("provider_error", (error as Error).message);
+      const denied = error instanceof ModelsError && (error.code === "auth" || error.code === "oauth");
+      failed = new RpcError(denied ? "auth_failed" : "provider_error", (error as Error).message);
+    } finally {
+      clearTimeout(timer);
     }
-    usage.input += reply.usage.input;
-    usage.output += reply.usage.output;
-    usage.cost += reply.usage.cost.total;
-    if (reply.stopReason === "error" || reply.stopReason === "aborted") throw failure(reply, status);
-
-    const text = reply.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
-    let parsed: ParseReplyResult =
-      reply.stopReason === "length"
-        ? {
-            ok: false,
-            reason: "the reply was cut off before the JSON was complete",
-            detail:
-              "Your previous reply was cut off before the JSON was complete. Reply with compact single-line JSON and no extra whitespace or commentary.",
-          }
-        : parseReply(text, sent);
-
-    if (parsed.ok && model.provider !== "faux") {
-      const scriptIssue = diagnoseTargetScript(request.targetCode, request.targetName, parsed.lines, sent);
-      if (scriptIssue) {
-        parsed = { ok: false, reason: scriptIssue.reason, detail: scriptIssue.detail };
-      }
+    if (reply) {
+      usage.input += reply.usage.input;
+      usage.output += reply.usage.output;
+      usage.cost += reply.usage.cost.total;
+      if (reply.stopReason === "error" || reply.stopReason === "aborted") failed ??= failure(reply, status);
     }
+
+    const text =
+      failed || !reply
+        ? streamedText
+        : reply.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
+    let parsed = parseReply(text, sent);
+    if (!parsed.ok && reply?.stopReason === "length") parsed = CUT_OFF;
+    parsed = inTargetScript(parsed);
 
     if (parsed.ok) {
+      const matched = parsePairs(text, sent.length);
       parsed.lines.forEach((line, index) => {
         output[sentIndexes[index]!] = line;
+        if (line !== null) pairs[sentIndexes[index]!] = matched[index]!;
       });
-      return { lines: output, usage };
+      return { lines: output, pairs, usage };
     }
+    if (failed && !pairing.signal.aborted) throw failed;
 
     lastReason = parsed.reason;
     const preview = text.length > 400 ? `${text.slice(0, 400)}…` : text;
@@ -809,15 +875,14 @@ export async function translate(models: Models, model: Model<Api>, request: Tran
       `[limusic-ai] translate attempt ${attempt + 1}/${MAX_ATTEMPTS} failed (${model.provider}/${model.id}): ${parsed.reason} | raw=${JSON.stringify(preview)}`,
     );
 
-    const example =
-      sent.length === 1 ? '{"lines": {"1": ...}}' : `{"lines": {"1": ..., ..., "${sent.length}": ...}}`;
-    context.messages.push(reply, {
+    if (reply) context.messages.push(failed ? { ...reply, stopReason: "stop" } : reply);
+    context.messages.push({
       role: "user",
       content: [
         `Your previous reply is unusable:`,
         parsed.detail,
         "",
-        `Fix the issue and reply again with ONLY the complete corrected JSON object ${example} containing every key from "1" to "${sent.length}" (string or null), translated strictly into ${target}.`,
+        `Fix the issue and reply again with ONLY the complete corrected JSON object ${replyShape(sent.length, request.wantPairs)} containing every key from "1" to "${sent.length}" (string or null), translated strictly into ${target}.`,
       ].join("\n"),
       timestamp: Date.now(),
     });

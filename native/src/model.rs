@@ -319,11 +319,20 @@ impl NowLyrics {
         }
     }
 
-    /// Lyrics the source picker chose or nudged for `id`, shown at once. Dropped when the song
-    /// has moved on.
-    pub fn set(&mut self, id: &str, lyrics: Option<Lyrics>, cx: &mut gpui::Context<Self>) {
+    /// Lyrics fetched for `id`, or chosen or nudged in the source picker, shown at once with the
+    /// translated lines that already arrived. Dropped when the song has moved on.
+    pub fn set(
+        &mut self,
+        state: &limusic_core::state::AppState,
+        id: &str,
+        mut lyrics: Option<Lyrics>,
+        cx: &mut gpui::Context<Self>,
+    ) {
         if self.id != id {
             return;
+        }
+        if let Some(lyrics) = &mut lyrics {
+            limusic_core::ai::lay_arrived(state, lyrics);
         }
         self.loading = false;
         self.lyrics = lyrics.map(Arc::new);
@@ -338,7 +347,7 @@ impl NowLyrics {
         song: &SongItem,
         cx: &mut gpui::Context<Self>,
     ) {
-        if self.id == song.video_id && !self.loading {
+        if self.id == song.video_id {
             self.fetch(state, song, cx);
         }
     }
@@ -352,20 +361,13 @@ impl NowLyrics {
         let req = Self::request(song);
         let id = req.video_id.clone();
         let st = state.clone();
-        let job = limusic_core::rt::spawn(async move {
-            limusic_core::lyrics::get_lyrics(&st, req, None).await
+        let job = limusic_core::rt::spawn({
+            let st = st.clone();
+            async move { limusic_core::lyrics::get_lyrics(&st, req, None).await }
         });
         cx.spawn(async move |this, cx| {
             let got = job.await.ok().and_then(Result::ok).flatten();
-            let _ = this.update(cx, |this, cx| {
-                // The song moved on while this was fetched.
-                if this.id != id {
-                    return;
-                }
-                this.loading = false;
-                this.lyrics = got.map(Arc::new);
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.set(&st, &id, got, cx));
         })
         .detach();
     }

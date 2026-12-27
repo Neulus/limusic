@@ -1014,14 +1014,30 @@ impl Render for LyricsView {
                     }
                     if let Some(tr) = line.translation.as_deref().filter(|_| show_tr) {
                         // The size switch's 14 px (`text-sm`), scaled with the line.
-                        col = col.child(
-                            block(14. * prefs.size, 20. / 14.)
-                                .mt_1()
-                                .font_weight(FontWeight::NORMAL)
-                                .italic()
-                                .opacity(0.8)
-                                .child(tr.to_owned()),
-                        );
+                        let translation = block(14. * prefs.size, 20. / 14.)
+                            .mt_1()
+                            .font_weight(FontWeight::NORMAL)
+                            .italic()
+                            .opacity(0.8);
+                        let tr_words: Vec<&LyricWord> =
+                            line.translation_words.iter().flatten().collect();
+                        col = col.child(if tr_words.is_empty() {
+                            translation.child(tr.to_owned())
+                        } else {
+                            translation.child(self.run(
+                                (ix, 3),
+                                &tr_words,
+                                ms,
+                                offset_ms,
+                                sweeps,
+                                glow,
+                                FontWeight::NORMAL,
+                                fade_word,
+                                &ink,
+                                &mut used,
+                                cx,
+                            ))
+                        });
                     }
                     let line_c = line.clone();
                     // What moves: everything inside the row, never the row itself.

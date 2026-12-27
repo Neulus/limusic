@@ -161,6 +161,8 @@ pub struct LyricLine {
     /// `romanize::fill` times any other on a word-synced line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub romanized_words: Option<Vec<LyricWord>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation_words: Option<Vec<LyricWord>>,
     /// Which singer the line belongs to: `v1`, `v2`, ... and `v1000` for everyone together. Only
     /// Limusic Lyrics sends it; the lyrics view puts a second singer on the opposite side, and
     /// names them from `Lyrics::singers`.

@@ -10,6 +10,7 @@
 pub mod config;
 mod hash;
 mod lang;
+mod pairs;
 mod shared;
 mod sidecar;
 pub mod store;
@@ -27,7 +28,7 @@ use crate::state::AppState;
 use config::AiConfig;
 use translate::{AiModel, AiProvider, AiTranslationState, Job, Mode};
 
-pub use translate::{merge, Ai};
+pub use translate::{lay_arrived, merge, Ai};
 
 static AI: OnceLock<Arc<Ai>> = OnceLock::new();
 

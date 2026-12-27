@@ -447,6 +447,9 @@ impl SettingsPage {
                     c.prefer_over_provider = v
                 }),
             ));
+            rows.push(Row::new(ft("ai.sync")).desc(ft("ai.sync_hint")).tall().control(
+                self.switch("ai-sync", cfg.sync_translations, |c, v| c.sync_translations = v),
+            ));
         }
         form::group(ft("ai.sections.translation"), rows, cx)
     }

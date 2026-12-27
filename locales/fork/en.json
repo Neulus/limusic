@@ -37,6 +37,8 @@
 		"target_app": "Same as app language ({language})",
 		"prefer": "Prefer AI translations",
 		"prefer_hint": "Replace built-in translations (such as NetEase). When off, only untranslated lines are translated.",
+		"sync": "Sync translations",
+		"sync_hint": "Light up the translation word by word with the singing when it follows the original's word order, as from Japanese to Korean. Needs word-timed lyrics. Uses about three times the output tokens.",
 		"provider": "AI provider",
 		"provider_hint": "Subscription providers use your existing plan; the rest bill your API key.",
 		"provider_signed_in": "Signed in",

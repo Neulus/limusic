@@ -26,6 +26,7 @@ pub struct AiConfig {
     pub target_lang: String,
     /// The AI translation replaces one the lyrics provider (Netease) sent.
     pub prefer_over_provider: bool,
+    pub sync_translations: bool,
     pub shared_read: bool,
     pub shared_write: bool,
     /// A cached translation by another model is good enough.
@@ -45,6 +46,7 @@ impl Default for AiConfig {
             reasoning_effort: String::new(),
             target_lang: String::new(),
             prefer_over_provider: true,
+            sync_translations: true,
             shared_read: true,
             shared_write: true,
             accept_other_models: true,
@@ -179,6 +181,7 @@ mod tests {
             "reasoningEffort",
             "targetLang",
             "preferOverProvider",
+            "syncTranslations",
             "sharedRead",
             "sharedWrite",
             "acceptOtherModels",

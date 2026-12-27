@@ -15,6 +15,7 @@ import { LoginManager } from "./login.ts";
 import {
   emit,
   flushAndExit,
+  optionalBoolean,
   optionalNumber,
   optionalString,
   parseRequest,
@@ -92,6 +93,7 @@ const handlers: Record<string, (params: Params) => unknown> = {
       title: optionalString(params, "title"),
       artist: optionalString(params, "artist"),
       lines,
+      wantPairs: optionalBoolean(params, "wantPairs"),
       reasoningEffort: optionalString(params, "reasoningEffort"),
       offset,
       onProgress: streamId

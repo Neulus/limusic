@@ -101,8 +101,8 @@ pub(super) fn on_event(name: &str, v: &Value, cx: &mut App) {
     }
 }
 
-/// Lays a model's lines into the playing song's lyrics as they arrive. `reset` (a retry from the
-/// start, a chunk thrown away) fetches them again, which drops what had streamed in.
+/// Lays a model's lines into the playing song's lyrics as they arrive. `reset` (a retry, a failure)
+/// fetches them again, which drops the lines that were thrown away.
 fn stream(ev: AiTranslationStreamEvent, cx: &mut App) {
     let Some(models) = cx.try_global::<crate::ui::Main>().map(|m| m.models.clone()) else {
         return;
@@ -111,31 +111,14 @@ fn stream(ev: AiTranslationStreamEvent, cx: &mut App) {
     if song.video_id != ev.video_id {
         return;
     }
-    if ev.reset {
-        let state = nav::state(cx);
-        models.lyrics.update(cx, |l, cx| l.refresh(&state, &song, cx));
-        return;
-    }
+    let state = nav::state(cx);
     models.lyrics.update(cx, |l, cx| {
-        if l.id != ev.video_id || l.loading {
+        if ev.reset {
+            l.refresh(&state, &song, cx);
             return;
         }
-        let Some(now) = l.lyrics.as_ref() else { return };
-        let mut next: Option<Lyrics> = None;
-        for u in &ev.updates {
-            let Some(line) = now.lines.get(u.index) else { continue };
-            let want = match &u.text {
-                Some(t) if ev.prefer || line.translation.is_none() => Some(Some(t.clone())),
-                None if ev.prefer && line.translation.is_some() => Some(None),
-                _ => None,
-            };
-            if let Some(t) = want.filter(|t| *t != line.translation) {
-                next.get_or_insert_with(|| (**now).clone()).lines[u.index].translation = t;
-            }
-        }
-        if let Some(next) = next {
-            l.lyrics = Some(Arc::new(next));
-            cx.notify();
-        }
+        let Some(now) = l.lyrics.as_mut().filter(|_| l.id == ev.video_id) else { return };
+        limusic_core::ai::lay_arrived(&state, Arc::make_mut(now));
+        cx.notify();
     });
 }

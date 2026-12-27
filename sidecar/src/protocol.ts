@@ -122,6 +122,13 @@ export function optionalNumber(params: Params, key: string): number {
   return value;
 }
 
+export function optionalBoolean(params: Params, key: string): boolean {
+  const value = params[key];
+  if (value === undefined || value === null) return false;
+  if (typeof value !== "boolean") throw new RpcError("bad_request", `params.${key} must be a boolean`);
+  return value;
+}
+
 export function requireStringArray(params: Params, key: string): string[] {
   const value = params[key];
   if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {

@@ -327,11 +327,9 @@ impl Footer {
         // A nudge still waiting to be saved belongs to the lyrics being replaced.
         self.nudge_gen.fetch_add(1, Ordering::Relaxed);
         let video_id = song.video_id.clone();
-        // What to put back if the choice cannot be stored.
-        let before = self.shown(cx);
         if let Some(l) = &hit {
             let shown = Lyrics { pinned: true, offset_ms: 0, ..(**l).clone() };
-            self.lyrics.update(cx, |n, cx| n.set(&video_id, Some(shown), cx));
+            self.lyrics.update(cx, |n, cx| n.set(&self.state, &video_id, Some(shown), cx));
         }
         self.busy = Some((id.unwrap_or("auto"), Instant::now()));
         // Automatic is the song's own details; a pick is fetched again with what found it.
@@ -348,15 +346,16 @@ impl Footer {
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
                 match got {
-                    Some(l) => this.lyrics.update(cx, |n, cx| n.set(&video_id, Some(l), cx)),
+                    Some(l) => {
+                        this.lyrics.update(cx, |n, cx| n.set(&this.state, &video_id, Some(l), cx))
+                    }
                     None if id.is_none() => {
-                        this.lyrics.update(cx, |n, cx| n.set(&video_id, None, cx))
+                        this.lyrics.update(cx, |n, cx| n.set(&this.state, &video_id, None, cx))
                     }
                     // The preview never got stored: back to what was there, so the row can be
                     // tried again.
                     None => {
-                        let before = before.map(|l| (*l).clone());
-                        this.lyrics.update(cx, |n, cx| n.set(&video_id, before, cx));
+                        this.lyrics.update(cx, |n, cx| n.refresh(&this.state, &song, cx));
                         toast::error(cx, t("lyrics.choose_failed"));
                     }
                 }
@@ -377,7 +376,7 @@ impl Footer {
         }
         let video_id = self.lyrics.read(cx).id.clone();
         let nudged = Lyrics { offset_ms: ms, pinned: true, ..(*l).clone() };
-        self.lyrics.update(cx, |n, cx| n.set(&video_id, Some(nudged), cx));
+        self.lyrics.update(cx, |n, cx| n.set(&self.state, &video_id, Some(nudged), cx));
         let gen = self.nudge_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let (latest, state) = (self.nudge_gen.clone(), self.state.clone());
         cx.spawn(async move |_, cx| {

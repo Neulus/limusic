@@ -2,7 +2,7 @@
 //! returns and, when there is none, starts a background job: shared cache, else the sidecar's
 //! model, then the local cache, the shared cache, and `lyrics-updated` so the views ask again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::config::{self, AiConfig};
+use super::pairs::{self, Translation};
 use super::sidecar::{RpcError, Sidecar};
 use super::{hash, lang, shared, store};
 use crate::db::Db;
@@ -106,43 +107,118 @@ impl AiTranslationState {
     fn new(video_id: &str, state: Phase) -> Self {
         Self { video_id: video_id.to_owned(), state, model: None, error: None, origin: None }
     }
+
+    fn failed(video_id: &str, error: &str) -> Self {
+        Self { error: Some(error.to_owned()), ..Self::new(video_id, Phase::Error) }
+    }
 }
 
-/// One streamed translation line update (`ai-translation-stream`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiTranslationStreamLine {
-    pub index: usize,
-    pub text: Option<String>,
-}
-
-/// Live partial translation update emitted to the UI while a model streams lines.
+/// Emitted while a model streams lines: more of them arrived, or `reset` dropped some.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiTranslationStreamEvent {
     pub video_id: String,
-    pub prefer: bool,
-    #[serde(default)]
     pub reset: bool,
-    #[serde(default)]
-    pub updates: Vec<AiTranslationStreamLine>,
 }
 
 /// (lyrics hash, lang, provider/model as configured) — one translation in the making.
 type Key = (String, String, String);
 
-struct StreamMeta {
-    video_id: String,
+fn key(hash: &str, lang: &str, cfg: &AiConfig) -> Key {
+    (hash.to_owned(), lang.to_owned(), format!("{}/{}", cfg.provider, cfg.model))
+}
+
+struct RunningJob {
+    videos: Vec<String>,
+    stream_id: String,
+    model: Option<String>,
     prefer: bool,
+    arrived: HashMap<usize, Option<String>>,
+}
+
+impl RunningJob {
+    fn state(&self, video_id: &str) -> AiTranslationState {
+        let phase = if self.model.is_some() { Phase::Translating } else { Phase::Queued };
+        AiTranslationState { model: self.model.clone(), ..AiTranslationState::new(video_id, phase) }
+    }
 }
 
 #[derive(Default)]
 struct Jobs {
-    running: HashSet<Key>,
-    failed: HashMap<Key, Instant>,
+    running: HashMap<Key, RunningJob>,
+    failed: HashMap<Key, (Instant, String)>,
     states: HashMap<String, (Instant, AiTranslationState)>,
-    streams: HashMap<String, StreamMeta>,
     last_video_id: Option<String>,
+}
+
+impl Jobs {
+    fn announce(&mut self, app: &App, st: AiTranslationState) {
+        let _ = app.emit("ai-translation", &st);
+        if self.states.len() >= STATES_KEPT && !self.states.contains_key(&st.video_id) {
+            let oldest = self.states.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone());
+            if let Some(oldest) = oldest {
+                self.states.remove(&oldest);
+            }
+        }
+        self.states.insert(st.video_id.clone(), (Instant::now(), st));
+    }
+
+    fn failure(&self, key: &Key, video_id: &str) -> Option<AiTranslationState> {
+        let (_, error) = self.failed.get(key).filter(|(at, _)| at.elapsed() < RETRY_AFTER)?;
+        Some(AiTranslationState::failed(video_id, error))
+    }
+
+    fn settle(&mut self, app: &App, key: &Key, settled: AiTranslationState) {
+        if !self.follow(app, key, &settled.video_id) {
+            let st = self.failure(key, &settled.video_id).unwrap_or(settled);
+            self.announce(app, st);
+        }
+    }
+
+    fn follow(&mut self, app: &App, key: &Key, video_id: &str) -> bool {
+        for (_, running) in self.running.iter_mut().filter(|(other, _)| *other != key) {
+            running.videos.retain(|v| v != video_id);
+        }
+        let Some(running) = self.running.get_mut(key) else { return false };
+        if !running.videos.iter().any(|v| v == video_id) {
+            running.videos.push(video_id.to_owned());
+        }
+        let st = running.state(video_id);
+        self.announce(app, st);
+        true
+    }
+
+    fn translating(&mut self, app: &App, key: &Key, model: &str) {
+        let Some(running) = self.running.get_mut(key) else { return };
+        running.model = Some(model.to_owned());
+        let states: Vec<_> = running.videos.iter().map(|v| running.state(v)).collect();
+        for st in states {
+            self.announce(app, st);
+        }
+    }
+
+    fn finish(&mut self, app: &App, key: Key, result: Result<Landed, String>) {
+        let Some(running) = self.running.remove(&key) else { return };
+        if let Err(error) = &result {
+            tracing::warn!(videos = ?running.videos, %error, "ai: translation failed");
+            self.failed.insert(key, (Instant::now(), error.clone()));
+        }
+        for video_id in running.videos {
+            match &result {
+                Ok(landed) => {
+                    self.announce(app, landed.state(&video_id));
+                    let _ = app.emit("lyrics-updated", &video_id);
+                }
+                Err(error) => {
+                    self.announce(app, AiTranslationState::failed(&video_id, error));
+                    if !running.arrived.is_empty() {
+                        let ev = AiTranslationStreamEvent { video_id, reset: true };
+                        let _ = app.emit("ai-translation-stream", &ev);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The module's managed state.
@@ -199,24 +275,6 @@ impl Ai {
             .unwrap_or_else(|| AiTranslationState::idle(video_id))
     }
 
-    /// Records a song's state; `emit` also tells the UI.
-    fn set_state(&self, app: &App, st: AiTranslationState, emit: bool) {
-        {
-            let mut jobs = self.jobs.lock().unwrap();
-            if jobs.states.len() >= STATES_KEPT && !jobs.states.contains_key(&st.video_id) {
-                if let Some(oldest) =
-                    jobs.states.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone())
-                {
-                    jobs.states.remove(&oldest);
-                }
-            }
-            jobs.states.insert(st.video_id.clone(), (Instant::now(), st.clone()));
-        }
-        if emit {
-            let _ = app.emit("ai-translation", &st);
-        }
-    }
-
     /// Forgets failures, so the next `merge` tries again (after a login or a config change).
     pub fn forget_failures(&self) {
         self.jobs.lock().unwrap().failed.clear();
@@ -247,25 +305,54 @@ impl Ai {
         }
     }
 
-    /// Forwards a `translate_progress` sidecar event to the UI as `ai-translation-stream`.
+    /// Keeps the lines of a `translate_progress` sidecar event and tells the UI they are here.
     pub fn on_stream_progress(&self, app: &App, data: serde_json::Value) {
+        #[derive(Deserialize)]
+        struct Update {
+            index: usize,
+            text: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum Progress {
+            Updates(Vec<Update>),
+            ResetFrom(usize),
+        }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct SidecarProgress {
             stream_id: String,
-            #[serde(default)]
-            reset: bool,
-            #[serde(default)]
-            updates: Vec<AiTranslationStreamLine>,
+            #[serde(flatten)]
+            progress: Progress,
         }
         let Ok(p) = serde_json::from_value::<SidecarProgress>(data) else { return };
-        let meta = {
-            let jobs = self.jobs.lock().unwrap();
-            jobs.streams.get(&p.stream_id).map(|m| (m.video_id.clone(), m.prefer))
+        let mut jobs = self.jobs.lock().unwrap();
+        let running = jobs.running.values_mut().find(|r| r.stream_id == p.stream_id);
+        let Some(running) = running else { return };
+        let reset = match p.progress {
+            Progress::Updates(updates) => {
+                running.arrived.extend(updates.into_iter().map(|u| (u.index, u.text)));
+                false
+            }
+            Progress::ResetFrom(offset) => {
+                running.arrived.retain(|index, _| *index < offset);
+                true
+            }
         };
-        let Some((video_id, prefer)) = meta else { return };
-        let ev = AiTranslationStreamEvent { video_id, prefer, reset: p.reset, updates: p.updates };
-        let _ = app.emit("ai-translation-stream", &ev);
+        for video_id in running.videos.iter().cloned() {
+            let ev = AiTranslationStreamEvent { video_id, reset };
+            let _ = app.emit("ai-translation-stream", &ev);
+        }
+    }
+
+    fn lay_arrived(&self, key: &Key, lyrics: &mut Lyrics) {
+        let jobs = self.jobs.lock().unwrap();
+        let Some(running) = jobs.running.get(key) else { return };
+        for (&index, text) in &running.arrived {
+            if let Some(line) = lyrics.lines.get_mut(index) {
+                lay(line, text.as_deref(), running.prefer);
+            }
+        }
     }
 }
 
@@ -279,7 +366,7 @@ pub fn pick<'a>(
     provider: &str,
     accept_other_models: bool,
 ) -> Option<&'a store::Row> {
-    let fits = |r: &&store::Row| r.lines.len() == len;
+    let fits = |r: &&store::Row| r.translation.lines.len() == len;
     let exact = match model {
         Some(m) => rows.iter().filter(fits).find(|r| r.model == m),
         None => {
@@ -304,35 +391,34 @@ pub enum Mode {
     Force,
 }
 
-/// Lays `translated` over the lyric's lines: where the model has a translation that isn't just the
-/// line again, and the line has none from its provider or `prefer` says the AI's wins. When
-/// `prefer` is true, lines the model left untranslated (`None`, blank, or identical to the
-/// original) also clear any provider translation so stale provider lines aren't mixed in. Returns
-/// how many lines were set.
-pub fn apply(lines: &mut [LyricLine], translated: &[Option<String>], prefer: bool) -> usize {
-    if lines.len() != translated.len() {
+/// Lays `translation` over the lyric's lines. Returns how many lines were set.
+pub fn apply(lines: &mut [LyricLine], translation: &Translation, prefer: bool) -> usize {
+    if lines.len() != translation.lines.len() {
         return 0;
     }
     let mut set = 0;
-    for (line, t) in lines.iter_mut().zip(translated) {
-        let original = hash::norm(&line.text);
-        let clean = t.as_deref().map(str::trim).filter(|t| !t.is_empty()).filter(|t| {
-            !original.is_empty() && hash::norm(t).to_lowercase() != original.to_lowercase()
-        });
-        match clean {
-            Some(t) => {
-                if prefer || line.translation.as_deref().map_or(true, |p| p.trim().is_empty()) {
-                    line.translation = Some(t.to_owned());
-                    set += 1;
-                }
-            }
-            None if prefer => {
-                line.translation = None;
-            }
-            None => {}
-        }
+    for (line, translated) in lines.iter_mut().zip(&translation.lines) {
+        set += usize::from(lay(line, translated.as_ref().map(|t| t.text.as_str()), prefer));
     }
     set
+}
+
+/// Sets one line's translation where the model has one that isn't just the line again, and the line
+/// has none from its provider or `prefer` says the AI's wins. When `prefer` is true, a line the
+/// model left untranslated (`None`, blank, or identical to the original) also loses its provider
+/// translation so stale provider lines aren't mixed in. Returns whether it was set.
+fn lay(line: &mut LyricLine, translated: Option<&str>, prefer: bool) -> bool {
+    let original = hash::norm(&line.text);
+    let clean = translated.map(str::trim).filter(|t| !t.is_empty()).filter(|t| {
+        !original.is_empty() && hash::norm(t).to_lowercase() != original.to_lowercase()
+    });
+    let untranslated = line.translation.as_deref().map_or(true, |p| p.trim().is_empty());
+    if prefer || clean.is_some() && untranslated {
+        line.translation = clean.map(str::to_owned);
+        line.translation_words = None;
+        return clean.is_some();
+    }
+    false
 }
 
 /// Whether the lyric has anything to translate: not instrumental, some line with text, and (when
@@ -384,10 +470,12 @@ fn prefer_row(cfg: &AiConfig, row: &store::Row) -> bool {
 
 /// Whether an AI translation's non-empty lines actually match `target` (rejects model drift such
 /// as Simplified Chinese returned for `ko`). Empty / all-null results pass (e.g. all-vocable).
-pub fn valid_ai_translation(target: &str, lines: &[Option<String>]) -> bool {
-    let kept: Vec<&str> = lines
+pub fn valid_ai_translation(target: &str, translation: &Translation) -> bool {
+    let kept: Vec<&str> = translation
+        .lines
         .iter()
-        .filter_map(|l| l.as_deref().map(str::trim))
+        .flatten()
+        .map(|line| line.text.trim())
         .filter(|t| !t.is_empty() && lang::has_letters(t))
         .collect();
     kept.is_empty() || lang::matches_target(target, kept)
@@ -415,11 +503,13 @@ pub fn merge_with(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics, sc
         return;
     }
     let (normed, hash) = hash::lyrics_hash(lyrics.lines.iter().map(|l| l.text.as_str()));
+    let key = key(&hash, &target, &cfg);
+    let running = schedule && ai.jobs.lock().unwrap().follow(&state.app, &key, &req.video_id);
     let rows: Vec<store::Row> = state
         .db
         .with_raw_conn(|c| store::rows(c, &hash, &target))
         .into_iter()
-        .filter(|r| valid_ai_translation(&target, &r.lines))
+        .filter(|r| valid_ai_translation(&target, &r.translation))
         .collect();
     let model = ai.known_model(&cfg);
     let accept_other = cfg.shared_read && cfg.accept_other_models;
@@ -427,18 +517,27 @@ pub fn merge_with(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics, sc
     if let Some(row) = hit {
         let prefer = prefer_row(&cfg, row);
         if wants_translation(lyrics, prefer) {
-            apply(&mut lyrics.lines, &row.lines, prefer);
-            let origin = if row.origin == "shared" { Origin::Shared } else { Origin::Local };
-            let st = AiTranslationState {
-                model: Some(row.model.clone()),
-                origin: Some(origin),
-                ..AiTranslationState::new(&req.video_id, Phase::Cached)
-            };
-            ai.set_state(&state.app, st, false);
+            apply(&mut lyrics.lines, &row.translation, prefer);
+            if cfg.sync_translations {
+                pairs::time_translations(&mut lyrics.lines, &row.translation);
+            }
+            if schedule {
+                let origin = if row.origin == "shared" { Origin::Shared } else { Origin::Local };
+                let cached = Landed { model: row.model.clone(), origin }.state(&req.video_id);
+                ai.jobs.lock().unwrap().settle(&state.app, &key, cached);
+            }
             return;
         }
     }
-    if !schedule || !cfg.auto || !wants_translation(lyrics, cfg.prefer_over_provider) {
+    if running || !schedule {
+        return;
+    }
+    let wanted = wants_translation(lyrics, cfg.prefer_over_provider);
+    if !wanted || !cfg.auto {
+        let same = wanted && lang::already_in(&target, &normed);
+        let phase = if same { Phase::SameLanguage } else { Phase::Idle };
+        let st = AiTranslationState::new(&req.video_id, phase);
+        ai.jobs.lock().unwrap().settle(&state.app, &key, st);
         return;
     }
     let job = Job {
@@ -451,6 +550,19 @@ pub fn merge_with(state: &AppState, req: &LyricsRequest, lyrics: &mut Lyrics, sc
         cfg,
     };
     start(&ai, &state.app, &state.db, job, Mode::Auto);
+}
+
+pub fn lay_arrived(state: &AppState, lyrics: &mut Lyrics) {
+    let Some(ai) = super::get() else { return };
+    if ai.jobs.lock().unwrap().running.is_empty() {
+        return;
+    }
+    let cfg = AiConfig::load(&state.db);
+    if !cfg.enabled {
+        return;
+    }
+    let (_, hash) = hash::lyrics_hash(lyrics.lines.iter().map(|l| l.text.as_str()));
+    ai.lay_arrived(&key(&hash, &cfg.resolve_lang(&state.db), &cfg), lyrics);
 }
 
 /// One lyric to translate.
@@ -484,7 +596,7 @@ impl Job {
     }
 
     fn key(&self) -> Key {
-        (self.hash.clone(), self.lang.clone(), format!("{}/{}", self.cfg.provider, self.cfg.model))
+        key(&self.hash, &self.lang, &self.cfg)
     }
 }
 
@@ -493,57 +605,86 @@ impl Job {
 /// here unless `mode` is [`Mode::Force`].
 pub fn start(ai: &Ai, app: &App, db: &Arc<Db>, job: Job, mode: Mode) {
     if mode != Mode::Force && lang::already_in(&job.lang, &job.lines) {
-        ai.set_state(app, AiTranslationState::new(&job.video_id, Phase::SameLanguage), true);
+        let same = AiTranslationState::new(&job.video_id, Phase::SameLanguage);
+        ai.jobs.lock().unwrap().announce(app, same);
         return;
     }
     let key = job.key();
-    {
+    let stream_id = {
         let mut jobs = ai.jobs.lock().unwrap();
-        if jobs.running.contains(&key) {
-            if mode != Mode::Auto {
-                let active = jobs
-                    .states
-                    .get(&job.video_id)
-                    .map(|(_, s)| s.clone())
-                    .filter(|s| matches!(s.state, Phase::Queued | Phase::Translating))
-                    .unwrap_or_else(|| AiTranslationState::new(&job.video_id, Phase::Translating));
-                drop(jobs);
-                ai.set_state(app, active, true);
-            }
+        if jobs.follow(app, &key, &job.video_id) {
             return;
         }
-        let recent = jobs.failed.get(&key).is_some_and(|at| at.elapsed() < RETRY_AFTER);
-        if recent && mode == Mode::Auto {
+        if let (Mode::Auto, Some(st)) = (mode, jobs.failure(&key, &job.video_id)) {
+            jobs.announce(app, st);
             return;
         }
         jobs.failed.remove(&key);
-        jobs.running.insert(key.clone());
-    }
-    ai.set_state(app, AiTranslationState::new(&job.video_id, Phase::Queued), true);
+        let stream_id = format!("{:016x}", rand::random::<u64>());
+        jobs.running.insert(
+            key.clone(),
+            RunningJob {
+                videos: Vec::new(),
+                stream_id: stream_id.clone(),
+                model: None,
+                prefer: job.cfg.prefer_over_provider || mode == Mode::Force,
+                arrived: HashMap::new(),
+            },
+        );
+        jobs.follow(app, &key, &job.video_id);
+        stream_id
+    };
     let (ai, app, db) = (ai.clone(), app.clone(), Arc::clone(db));
     crate::rt::spawn(async move {
-        let video_id = job.video_id.clone();
-        let result = run(&ai, &app, &db, job, mode).await;
-        let mut jobs = ai.jobs.lock().unwrap();
-        jobs.running.remove(&key);
-        if let Err(e) = result {
-            tracing::warn!(video_id = %video_id, error = %e, "ai: translation failed");
-            jobs.failed.insert(key, Instant::now());
-            drop(jobs);
-            let st = AiTranslationState {
-                error: Some(e),
-                ..AiTranslationState::new(&video_id, Phase::Error)
-            };
-            ai.set_state(&app, st, true);
-        }
+        let result = run(&ai, &app, &db, job, mode, &stream_id).await;
+        ai.jobs.lock().unwrap().finish(&app, key, result);
     });
 }
 
-async fn run(ai: &Ai, app: &App, db: &Db, job: Job, mode: Mode) -> Result<(), String> {
+/// The translation is in the local cache.
+struct Landed {
+    model: String,
+    origin: Origin,
+}
+
+impl Landed {
+    fn state(&self, video_id: &str) -> AiTranslationState {
+        let phase = match self.origin {
+            Origin::Fresh => Phase::Done,
+            Origin::Local | Origin::Shared => Phase::Cached,
+        };
+        AiTranslationState {
+            model: Some(self.model.clone()),
+            origin: Some(self.origin),
+            ..AiTranslationState::new(video_id, phase)
+        }
+    }
+}
+
+async fn run(
+    ai: &Ai,
+    app: &App,
+    db: &Db,
+    job: Job,
+    mode: Mode,
+    stream_id: &str,
+) -> Result<Landed, String> {
     let cfg = &job.cfg;
     let base = cfg.shared_base();
     let known = ai.known_model(cfg);
+    // A manual run, or one started before the default model was known, may find it made already.
+    let made = |model: &str| {
+        let rows = db.with_raw_conn(|c| store::rows(c, &job.hash, &job.lang));
+        rows.iter().any(|r| {
+            r.model == model
+                && r.translation.lines.len() == job.lines.len()
+                && valid_ai_translation(&job.lang, &r.translation)
+        })
+    };
     if mode != Mode::Force {
+        if let Some(model) = known.as_deref().filter(|m| made(m)) {
+            return Ok(Landed { model: model.to_owned(), origin: Origin::Local });
+        }
         if let (true, Some(base)) = (cfg.shared_read, base.as_deref()) {
             match shared::fetch(base, &job.hash, &job.lang).await {
                 Ok(list) => {
@@ -551,11 +692,11 @@ async fn run(ai: &Ai, app: &App, db: &Db, job: Job, mode: Mode) -> Result<(), St
                         .into_iter()
                         .filter(|t| {
                             config::is_key_part(&t.model)
-                                && valid_ai_translation(&job.lang, &t.lines)
+                                && valid_ai_translation(&job.lang, &t.translation)
                         })
                         .map(|t| store::Row {
                             model: t.model,
-                            lines: t.lines,
+                            translation: t.translation,
                             origin: "shared".into(),
                             created_at: t.created_at,
                         })
@@ -568,9 +709,8 @@ async fn run(ai: &Ai, app: &App, db: &Db, job: Job, mode: Mode) -> Result<(), St
                         cfg.accept_other_models,
                     );
                     if let Some(row) = hit {
-                        save(db, &job, &row.model, &row.lines, "shared")?;
-                        landed(ai, app, &job.video_id, Phase::Cached, &row.model, Origin::Shared);
-                        return Ok(());
+                        save(db, &job, &row.model, &row.translation, "shared")?;
+                        return Ok(Landed { model: row.model.clone(), origin: Origin::Shared });
                     }
                 }
                 Err(e) => tracing::debug!(error = %e, "ai: shared cache lookup failed"),
@@ -579,109 +719,59 @@ async fn run(ai: &Ai, app: &App, db: &Db, job: Job, mode: Mode) -> Result<(), St
     }
 
     let model = ai.model(cfg).await?;
-    // A manual run, or one started before the default model was known, may find it made already.
-    if mode != Mode::Force {
-        let local = db.with_raw_conn(|c| store::rows(c, &job.hash, &job.lang));
-        if local.iter().any(|r| {
-            r.model == model
-                && r.lines.len() == job.lines.len()
-                && valid_ai_translation(&job.lang, &r.lines)
-        }) {
-            landed(ai, app, &job.video_id, Phase::Cached, &model, Origin::Local);
-            return Ok(());
-        }
+    if mode != Mode::Force && known.is_none() && made(&model) {
+        return Ok(Landed { model, origin: Origin::Local });
     }
-    let st = AiTranslationState {
-        model: Some(model.clone()),
-        ..AiTranslationState::new(&job.video_id, Phase::Translating)
-    };
-    ai.set_state(app, st, true);
+    ai.jobs.lock().unwrap().translating(app, &job.key(), &model);
     let model_id = model.strip_prefix(&format!("{}/", cfg.provider)).unwrap_or(&model);
-    let stream_id = format!("{:016x}", rand::random::<u64>());
-    let prefer_stream = cfg.prefer_over_provider || mode == Mode::Force;
-    {
-        let mut jobs = ai.jobs.lock().unwrap();
-        jobs.streams.insert(
-            stream_id.clone(),
-            StreamMeta { video_id: job.video_id.clone(), prefer: prefer_stream },
-        );
+    let translation = translate(&ai.sidecar, &job, model_id, stream_id).await?;
+    if !valid_ai_translation(&job.lang, &translation) {
+        return Err(format!(
+            "bad_output: model replied in the wrong language (expected {})",
+            job.lang
+        ));
     }
-    let translate_res = translate(&ai.sidecar, &job, model_id, &stream_id).await;
-    ai.jobs.lock().unwrap().streams.remove(&stream_id);
-    let lines = match translate_res {
-        Ok(lines) if valid_ai_translation(&job.lang, &lines) => lines,
-        Ok(_) => {
-            let reset = AiTranslationStreamEvent {
-                video_id: job.video_id.clone(),
-                prefer: prefer_stream,
-                reset: true,
-                updates: Vec::new(),
-            };
-            let _ = app.emit("ai-translation-stream", &reset);
-            return Err(format!(
-                "bad_output: model replied in the wrong language (expected {})",
-                job.lang
-            ));
-        }
-        Err(e) => {
-            let reset = AiTranslationStreamEvent {
-                video_id: job.video_id.clone(),
-                prefer: prefer_stream,
-                reset: true,
-                updates: Vec::new(),
-            };
-            let _ = app.emit("ai-translation-stream", &reset);
-            return Err(e);
-        }
-    };
     let origin = if mode == Mode::Force { "forced" } else { "fresh" };
-    save(db, &job, &model, &lines, origin)?;
-    landed(ai, app, &job.video_id, Phase::Done, &model, Origin::Fresh);
+    save(db, &job, &model, &translation, origin)?;
 
     if let (true, Some(base)) = (cfg.shared_write, base) {
         if config::is_key_part(&job.lang) && config::is_key_part(&model) {
             let token = cfg.shared_token.clone();
             let (hash, lang, source) = (job.hash, job.lang, job.lines);
+            let model = model.clone();
+            let mut offered = translation;
+            offered.drop_unfinished_pairs();
             crate::rt::spawn(async move {
-                match shared::publish(&base, &token, &hash, &lang, &model, &source, &lines).await {
+                match shared::publish(&base, &token, &hash, &lang, &model, &source, &offered).await
+                {
                     Ok(stored) => tracing::debug!(stored, "ai: offered to the shared cache"),
                     Err(e) => tracing::debug!(error = %e, "ai: shared cache post failed"),
                 }
             });
         }
     }
-    Ok(())
+    Ok(Landed { model, origin: Origin::Fresh })
 }
 
 fn save(
     db: &Db,
     job: &Job,
     model: &str,
-    lines: &[Option<String>],
+    translation: &Translation,
     origin: &str,
 ) -> Result<(), String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    db.with_raw_conn(|c| store::put(c, &job.hash, &job.lang, model, lines, origin, now))
+    db.with_raw_conn(|c| store::put(c, &job.hash, &job.lang, model, translation, origin, now))
         .map_err(|e| format!("saving the translation: {e}"))
-}
-
-/// The translation is in the local cache: tell the UI, and have the lyrics views ask again.
-fn landed(ai: &Ai, app: &App, video_id: &str, phase: Phase, model: &str, origin: Origin) {
-    let st = AiTranslationState {
-        model: Some(model.to_owned()),
-        origin: Some(origin),
-        ..AiTranslationState::new(video_id, phase)
-    };
-    ai.set_state(app, st, true);
-    let _ = app.emit("lyrics-updated", video_id);
 }
 
 #[derive(Deserialize)]
 struct TranslateResult {
-    lines: Vec<Option<String>>,
+    #[serde(flatten)]
+    translation: Translation,
     #[serde(default)]
     usage: Option<serde_json::Value>,
 }
@@ -692,8 +782,8 @@ async fn translate(
     job: &Job,
     model_id: &str,
     stream_id: &str,
-) -> Result<Vec<Option<String>>, String> {
-    let mut out = Vec::with_capacity(job.lines.len());
+) -> Result<Translation, String> {
+    let mut out = Translation::default();
     let mut offset = 0usize;
     for chunk in chunks(&job.lines) {
         let params = json!({
@@ -707,17 +797,19 @@ async fn translate(
             "reasoningEffort": job.cfg.reasoning_effort,
             "streamId": stream_id,
             "offset": offset,
+            "wantPairs": job.cfg.sync_translations,
         });
         let v = sidecar.call("translate", params).await.map_err(|e: RpcError| e.to_string())?;
         let r: TranslateResult =
             serde_json::from_value(v).map_err(|e| format!("bad_output: {e}"))?;
-        if r.lines.len() != chunk.len() {
-            return Err(format!("bad_output: {} lines for {}", r.lines.len(), chunk.len()));
+        let lines = r.translation.lines;
+        if lines.len() != chunk.len() {
+            return Err(format!("bad_output: {} lines for {}", lines.len(), chunk.len()));
         }
         if let Some(usage) = r.usage {
             tracing::debug!(%usage, "ai: translate usage");
         }
-        out.extend(r.lines);
+        out.lines.extend(lines);
         offset += chunk.len();
     }
     Ok(out)
@@ -733,12 +825,13 @@ fn chunks(lines: &[String]) -> Vec<&[String]> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::pairs::plain;
     use super::*;
 
     fn row(model: &str, n: usize) -> store::Row {
         store::Row {
             model: model.into(),
-            lines: vec![Some("x".into()); n],
+            translation: plain(&vec![Some("x"); n]),
             origin: "fresh".into(),
             created_at: 0,
         }
@@ -781,13 +874,13 @@ mod tests {
             line("", None),
             line("Oh", None),
         ];
-        let t = vec![
-            Some("사랑해".to_owned()),
-            Some("안녕".to_owned()),
-            Some(" 사랑해 ".to_owned()), // the line itself: skipped
-            Some("x".to_owned()),        // empty source line: skipped
-            Some("OH".to_owned()),       // same, case-insensitive: skipped
-        ];
+        let t = plain(&[
+            Some("사랑해"),
+            Some("안녕"),
+            Some(" 사랑해 "), // the line itself: skipped
+            Some("x"),        // empty source line: skipped
+            Some("OH"),       // same, case-insensitive: skipped
+        ]);
         let mut prefer = base.clone();
         assert_eq!(apply(&mut prefer, &t, true), 2);
         assert_eq!(prefer[0].translation.as_deref(), Some("사랑해"));
@@ -802,7 +895,7 @@ mod tests {
 
         // A translation of another length is never laid over.
         let mut short = base.clone();
-        assert_eq!(apply(&mut short, &t[..2], true), 0);
+        assert_eq!(apply(&mut short, &plain(&[Some("사랑해"), Some("안녕")]), true), 0);
         assert_eq!(short, base);
     }
 
@@ -898,7 +991,7 @@ mod tests {
         // When prefer is true (including forced rows), AI returning None clears stale provider text.
         let mut lines =
             vec![line("Hello", Some("Provider 1")), line("Oh yeah", Some("Stale provider line"))];
-        let ai_out = vec![Some("안녕".to_owned()), None];
+        let ai_out = plain(&[Some("안녕"), None]);
         assert_eq!(apply(&mut lines, &ai_out, true), 1);
         assert_eq!(lines[0].translation.as_deref(), Some("안녕"));
         assert_eq!(lines[1].translation, None);
@@ -912,13 +1005,145 @@ mod tests {
 
     #[test]
     fn rejects_wrong_language_ai_translations() {
-        let chinese_drift = vec![Some("只记得你一人".into()), Some("云影流向远方".into())];
+        let chinese_drift = plain(&[Some("只记得你一人"), Some("云影流向远方")]);
         assert!(!valid_ai_translation("ko", &chinese_drift));
         assert!(!valid_ai_translation("en", &chinese_drift));
         assert!(valid_ai_translation("zh-Hans", &chinese_drift));
 
-        let korean = vec![Some("너만을 기억해".into()), None, Some("구름 그림자가 흘러가".into())];
+        let korean = plain(&[Some("너만을 기억해"), None, Some("구름 그림자가 흘러가")]);
         assert!(valid_ai_translation("ko", &korean));
-        assert!(valid_ai_translation("ko", &[None, None]));
+        assert!(valid_ai_translation("ko", &plain(&[None, None])));
+    }
+
+    #[derive(Clone, Default)]
+    struct Heard(Arc<Mutex<Vec<(String, String)>>>);
+
+    impl crate::host::Frontend for Heard {
+        fn emit_json(&self, event: &str, json: String) {
+            let payload: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let text = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
+            let heard = match event {
+                "ai-translation" => (text(&payload["videoId"]), text(&payload["state"])),
+                "ai-translation-stream" => {
+                    let what = if payload["reset"] == true { "reset" } else { "lines" };
+                    (text(&payload["videoId"]), what.to_owned())
+                }
+                _ => (text(&payload), event.to_owned()),
+            };
+            self.0.lock().unwrap().push(heard);
+        }
+    }
+
+    impl Heard {
+        fn by(&self, video_id: &str) -> Vec<String> {
+            let heard = self.0.lock().unwrap();
+            heard.iter().filter(|(id, _)| id == video_id).map(|(_, what)| what.clone()).collect()
+        }
+    }
+
+    fn engine() -> (App, Ai, Heard) {
+        let heard = Heard::default();
+        let sidecar = Sidecar::new("".into(), None, Arc::new(|_: &str, _| {}));
+        (App::new(heard.clone()), Ai::new(sidecar), heard)
+    }
+
+    fn key_of(hash: &str) -> Key {
+        (hash.to_owned(), "ko".to_owned(), "p/m".to_owned())
+    }
+
+    fn running(prefer: bool) -> RunningJob {
+        RunningJob {
+            videos: Vec::new(),
+            stream_id: "s".into(),
+            model: None,
+            prefer,
+            arrived: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_refetched_lyric_keeps_the_lines_that_already_streamed_in() {
+        let (app, ai, _) = engine();
+        let begin = |prefer| {
+            ai.jobs.lock().unwrap().running.insert(key_of("h"), running(prefer));
+        };
+        let laid = |hash: &str| {
+            let lines =
+                vec![line("Hello", None), line("Oh yeah", Some("제공자")), line("World", None)];
+            let mut fetched = Lyrics { lines, ..Default::default() };
+            ai.lay_arrived(&key_of(hash), &mut fetched);
+            fetched.lines.into_iter().map(|l| l.translation.unwrap_or_default()).collect::<Vec<_>>()
+        };
+        let arrives = |id: &str, index: usize, text: Option<&str>| {
+            let updates = json!([{ "index": index, "text": text }]);
+            ai.on_stream_progress(&app, json!({ "streamId": id, "updates": updates }));
+        };
+
+        begin(false);
+        arrives("s", 0, Some("안녕"));
+        arrives("s", 1, None);
+        arrives("s", 9, Some("범위 밖"));
+        arrives("another stream", 2, Some("남의 것"));
+        assert_eq!(laid("h"), ["안녕", "제공자", ""]);
+        assert_eq!(laid("another lyric"), ["", "제공자", ""]);
+
+        arrives("s", 2, Some("세상"));
+        assert_eq!(laid("h"), ["안녕", "제공자", "세상"]);
+        ai.on_stream_progress(&app, json!({ "streamId": "s", "resetFrom": 1 }));
+        assert_eq!(laid("h"), ["안녕", "제공자", ""]);
+
+        begin(true);
+        arrives("s", 1, None);
+        assert_eq!(laid("h"), ["", "", ""]);
+    }
+
+    #[test]
+    fn every_video_of_a_lyric_hears_its_translation_to_the_end() {
+        let landed = Landed { model: "p/m".into(), origin: Origin::Fresh };
+        let ends =
+            [(Ok(landed), ["done", "lyrics-updated"]), (Err("offline".into()), ["error", "reset"])];
+        for (result, end) in ends {
+            let (app, ai, heard) = engine();
+            let jobs = || ai.jobs.lock().unwrap();
+            jobs().running.insert(key_of("h"), running(false));
+            assert!(jobs().follow(&app, &key_of("h"), "song"));
+            jobs().translating(&app, &key_of("h"), "p/m");
+            assert!(jobs().follow(&app, &key_of("h"), "video"));
+            let updates = json!([{ "index": 0, "text": "안녕" }]);
+            ai.on_stream_progress(&app, json!({ "streamId": "s", "updates": updates }));
+            jobs().finish(&app, key_of("h"), result);
+
+            assert_eq!(heard.by("song"), [&["queued", "translating", "lines"][..], &end].concat());
+            assert_eq!(heard.by("video"), [&["translating", "lines"][..], &end].concat());
+            assert!(!jobs().follow(&app, &key_of("h"), "song"));
+        }
+    }
+
+    #[test]
+    fn a_video_that_moved_on_from_a_translation_hears_no_more_of_it() {
+        let (app, ai, heard) = engine();
+        let mut jobs = ai.jobs.lock().unwrap();
+        jobs.running.insert(key_of("old lyric"), running(false));
+        jobs.running.insert(key_of("new lyric"), running(false));
+        assert!(jobs.follow(&app, &key_of("old lyric"), "song"));
+        assert!(jobs.follow(&app, &key_of("new lyric"), "song"));
+        jobs.finish(&app, key_of("old lyric"), Err("offline".into()));
+        assert_eq!(heard.by("song"), ["queued", "queued"]);
+    }
+
+    #[test]
+    fn a_failure_belongs_to_the_lyric_that_failed() {
+        let (app, ai, heard) = engine();
+        let cached = || Landed { model: "p/m".into(), origin: Origin::Local }.state("song");
+        let idle = || AiTranslationState::idle("song");
+        let mut jobs = ai.jobs.lock().unwrap();
+        jobs.running.insert(key_of("h"), running(true));
+        jobs.settle(&app, &key_of("h"), cached());
+        jobs.finish(&app, key_of("h"), Err("offline".into()));
+        jobs.settle(&app, &key_of("h"), cached());
+        jobs.settle(&app, &key_of("translated lyric"), cached());
+        jobs.settle(&app, &key_of("h"), idle());
+        jobs.settle(&app, &key_of("untranslated lyric"), idle());
+        assert_eq!(heard.by("song"), ["queued", "error", "error", "cached", "error", "idle"]);
     }
 }

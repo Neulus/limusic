@@ -49,6 +49,19 @@ Translations are cached per lyric and model: the lyric id is the SHA-256 of its 
 so the same lyric from any source or video shares one translation. The local cache is SQLite; the
 shared cache is the optional server below, so friends don't pay twice for the same song.
 
+**Synced translation** (Settings ▸ AI translation ▸ Sync translations, on by default) lights up a
+translation word by word with the singing. After a lyric is translated, the same reply pairs each
+original word or phrase with the part of the translation that carries its meaning, in the original's
+order. The model never judges word order: `ai/pairs.rs` checks whether the translated side runs in the
+same order, and when that holds for at least 70% of a song's translated lines, leaving out the ones that
+are a single pair (Japanese ↔ Korean, English → Spanish), the translation sweeps; other songs stay
+plain. It needs word-timed lyrics, from the provider or Lyrics timing. Pairs are matched to the lyric's
+letters, not its timing, so they fit any source of the same lyric. The pairs make up about two thirds of
+the output tokens; with the switch off they are not asked for. Songs translated before this stay plain
+until they are translated again. The shared cache server keeps pairs in an optional `pairs` field, and a
+translation with pairs replaces a stored one without; an older server drops them, so update it before
+the apps.
+
 ## Lyrics timing
 
 **Settings ▸ Lyrics timing**. A phone recognizer ([`neulus/affogato`](https://huggingface.co/neulus/affogato):
@@ -109,6 +122,7 @@ A debug build without the compiled sidecar runs `sidecar/src/main.ts` with `bun`
 ```bash
 cargo run -p translation-cache            # plain HTTP on 0.0.0.0:8787
 docker build -f crates/translation-cache/Dockerfile -t limusic-translation-cache .
+cargo zigbuild --release -p translation-cache --target aarch64-unknown-linux-musl  # one static arm64 file
 ```
 
 Environment: `PORT`, `BIND`, `DB_PATH`, `WRITE_TOKEN` (when set, uploads need it; put the same

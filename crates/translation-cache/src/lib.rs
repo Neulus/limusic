@@ -1,7 +1,8 @@
 //! Shared lyric-translation cache server (contract §3).
 //!
 //! - `GET  /v1/translations/{lyrics_hash}/{lang}` → every model's translation, newest first.
-//! - `POST /v1/translations` → store one translation; first write per (hash, lang, model) wins.
+//! - `POST /v1/translations` → store one translation; the first write per (hash, lang, model) wins,
+//!   except that a translation with pairs replaces one without.
 //! - `GET  /healthz` → `ok`.
 
 pub mod hash;
@@ -131,6 +132,8 @@ struct PostBody {
     model: String,
     source: Vec<String>,
     lines: Vec<Option<String>>,
+    #[serde(default)]
+    pairs: Vec<Vec<(String, String)>>,
 }
 
 async fn post_translation(
@@ -174,7 +177,8 @@ async fn post_translation(
     if req.source.len() > MAX_LINES {
         return Err(ApiError::bad_request("too_many_lines"));
     }
-    if req.lines.len() != req.source.len() {
+    let lines = req.source.len();
+    if req.lines.len() != lines || !(req.pairs.is_empty() || req.pairs.len() == lines) {
         return Err(ApiError::bad_request("length_mismatch"));
     }
     if hash::lyrics_hash(&req.source) != req.lyrics_hash {
@@ -182,9 +186,12 @@ async fn post_translation(
     }
 
     let lines_json = serde_json::to_string(&req.lines).expect("Vec<Option<String>> serializes");
+    let paired = req.pairs.iter().any(|line| !line.is_empty());
+    let pairs_json =
+        paired.then(|| serde_json::to_string(&req.pairs).expect("pairs of strings serialize"));
     let stored = state
         .store
-        .insert(req.lyrics_hash, req.lang, req.model, lines_json)
+        .put(req.lyrics_hash, req.lang, req.model, lines_json, pairs_json)
         .await
         .map_err(ApiError::internal)?;
     let status = if stored { StatusCode::CREATED } else { StatusCode::OK };

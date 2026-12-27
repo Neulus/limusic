@@ -6,7 +6,7 @@ const VOCABLE = /^(?:(?:oh|ooh|la|na|yeah|hey)[\s,!.-]*)+$/i;
 /**
  * Deterministic stand-in for a translation model (test-only faux provider).
  * Reads the numbered lines and target code from the first user prompt and
- * answers `{"lines": {"1": "<code>: <line>" | null, ...}}`. A title containing
+ * answers `{"lines": {"1": "<code>: <line>" | null, ...}, "align": ...}`, word for word. A title containing
  * `[faux:bad]` always omits line 1; `[faux:bad-once]` omits line 1 only on the
  * initial turn and succeeds once the multiturn retry prompt names line `[1]`.
  */
@@ -29,9 +29,14 @@ export function fauxTranslate(context: TranscriptContext): string {
     (prompt.includes("[faux:bad-once]") && (!isRetry || !lastUser.includes("[1]")));
 
   const map: Record<string, string | null> = {};
+  const align: Record<string, [string, string][]> = {};
   lines.forEach((value, index) => {
     if (misbehave && index === 0) return;
-    map[String(index + 1)] = value;
+    const line = String(index + 1);
+    map[line] = value;
+    if (value === null) return;
+    const [prefix, ...words] = value.split(" ");
+    align[line] = words.map((word, at) => [word, at === 0 ? `${prefix} ${word}` : word]);
   });
-  return JSON.stringify({ lines: map });
+  return JSON.stringify({ lines: map, align });
 }

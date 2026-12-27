@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::pairs::Translation;
+
 const GET_TIMEOUT: Duration = Duration::from_secs(8);
 const POST_TIMEOUT: Duration = Duration::from_secs(15);
 /// The server's limits; a bigger post is not worth sending.
@@ -20,7 +22,8 @@ fn user_agent() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct SharedTranslation {
     pub model: String,
-    pub lines: Vec<Option<String>>,
+    #[serde(flatten)]
+    pub translation: Translation,
     #[serde(default)]
     pub created_at: i64,
 }
@@ -37,7 +40,8 @@ struct PostBody<'a> {
     lang: &'a str,
     model: &'a str,
     source: &'a [String],
-    lines: &'a [Option<String>],
+    #[serde(flatten)]
+    translation: &'a Translation,
 }
 
 #[derive(Deserialize)]
@@ -73,7 +77,7 @@ pub async fn fetch(base: &str, hash: &str, lang: &str) -> Result<Vec<SharedTrans
 }
 
 /// Offers a fresh translation to the shared cache. `Ok(true)` when it was stored, `Ok(false)`
-/// when the server already had one for the key (first write wins) or the post is over its limits.
+/// when the server kept the one it had for the key or the post is over its limits.
 pub async fn publish(
     base: &str,
     token: &str,
@@ -81,12 +85,12 @@ pub async fn publish(
     lang: &str,
     model: &str,
     source: &[String],
-    lines: &[Option<String>],
+    translation: &Translation,
 ) -> Result<bool, String> {
-    if source.len() != lines.len() || source.is_empty() || source.len() > MAX_LINES {
+    if source.len() != translation.lines.len() || source.is_empty() || source.len() > MAX_LINES {
         return Ok(false);
     }
-    let body = PostBody { lyrics_hash: hash, lang, model, source, lines };
+    let body = PostBody { lyrics_hash: hash, lang, model, source, translation };
     let body = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
     if body.len() > MAX_BODY {
         return Ok(false);
@@ -112,6 +116,7 @@ pub async fn publish(
 
 #[cfg(test)]
 mod tests {
+    use super::super::pairs::plain;
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -170,7 +175,7 @@ mod tests {
         let got = fetch(&format!("{base}/"), "abc123", "zh-Hans").await.unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].model, "openai-codex/gpt-5.1-codex-mini");
-        assert_eq!(got[0].lines, vec![Some("안녕".to_owned()), None]);
+        assert_eq!(got[0].translation, plain(&[Some("안녕"), None]));
         assert_eq!(got[0].created_at, 1764300000);
         let req = req.await.unwrap();
         assert!(req.starts_with("GET /v1/translations/abc123/zh-Hans HTTP/1.1"), "{req}");
@@ -187,7 +192,7 @@ mod tests {
     async fn publish_posts_the_contract_body() {
         let (base, req) = mock("201 Created", r#"{"stored":true}"#).await;
         let source = vec!["Hello".to_owned(), "".to_owned()];
-        let lines = vec![Some("안녕".to_owned()), None];
+        let lines = plain(&[Some("안녕"), None]);
         let stored = publish(&base, "tok", "h1", "ko", "p/m", &source, &lines).await.unwrap();
         assert!(stored);
         let req = req.await.unwrap();
@@ -208,7 +213,8 @@ mod tests {
         assert!(err.contains("hash_mismatch"), "{err}");
 
         // Mismatched lengths never leave the machine.
-        assert!(!publish("http://127.0.0.1:9", "", "h", "ko", "p/m", &source, &lines[..1])
+        let short = plain(&[Some("안녕")]);
+        assert!(!publish("http://127.0.0.1:9", "", "h", "ko", "p/m", &source, &short)
             .await
             .unwrap());
     }

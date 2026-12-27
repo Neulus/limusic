@@ -90,6 +90,47 @@ async fn post_get_round_trip() {
 }
 
 #[tokio::test]
+async fn pairs_are_kept_when_sent_and_absent_when_not() {
+    let app = app();
+    let mut synced = body_for("m/synced", json!(["안녕 세상", null, null]));
+    synced["pairs"] = json!([[["Hello", "안녕"], ["world", "세상"]], [], []]);
+    assert_eq!(post(&app, &synced).await.0, StatusCode::CREATED);
+    let plain = body_for("m/plain", json!(["안녕 세상", null, null]));
+    assert_eq!(post(&app, &plain).await.0, StatusCode::CREATED);
+
+    let (_, _, body) = get_path(&app, &get_url()).await;
+    assert_eq!(body["translations"][1]["pairs"], synced["pairs"]);
+    assert!(body["translations"][0].get("pairs").is_none());
+
+    synced["pairs"] = json!([[["Hello", "안녕"]]]);
+    synced["model"] = json!("m/short");
+    let (status, resp) = post(&app, &synced).await;
+    assert_eq!((status, resp), (StatusCode::BAD_REQUEST, json!({ "error": "length_mismatch" })));
+}
+
+#[test]
+fn a_database_from_before_pairs_opens() {
+    let path = std::env::temp_dir().join(format!("translation-cache-{}.db", std::process::id()));
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "CREATE TABLE translations (
+             lyrics_hash TEXT NOT NULL, lang TEXT NOT NULL, model TEXT NOT NULL,
+             lines TEXT NOT NULL, created_at INTEGER NOT NULL,
+             PRIMARY KEY (lyrics_hash, lang, model));
+         INSERT INTO translations VALUES ('h', 'ko', 'm/x', '[\"안녕\"]', 1);",
+    )
+    .unwrap();
+    drop(old);
+    let store = Store::open(&path).unwrap();
+    let rows = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(store.list("h".into(), "ko".into()))
+        .unwrap();
+    assert_eq!((rows[0].lines.get(), rows[0].pairs.is_none()), (r#"["안녕"]"#, true));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
 async fn get_lists_all_models_newest_first() {
     let app = app();
     assert_eq!(
@@ -224,15 +265,30 @@ async fn token_required_when_set() {
 }
 
 #[tokio::test]
-async fn first_write_wins() {
+async fn the_first_write_wins_until_one_brings_pairs() {
     let app = app();
-    let first = json!(["first", null, "one"]);
-    assert_eq!(post(&app, &body_for("m/x", first.clone())).await.0, StatusCode::CREATED);
-    let (status, resp) = post(&app, &body_for("m/x", json!(["second", null, "two"]))).await;
-    assert_eq!((status, resp), (StatusCode::OK, json!({ "stored": false })));
-    let (_, _, body) = get_path(&app, &get_url()).await;
-    assert_eq!(body["translations"].as_array().unwrap().len(), 1);
-    assert_eq!(body["translations"][0]["lines"], first);
+    let plain = |word: &str| body_for("m/x", json!([word, null, word]));
+    let paired = |word: &str| {
+        let mut body = plain(word);
+        body["pairs"] = json!([[["Hello", word]], [], []]);
+        body
+    };
+    let mut unpaired = plain("empty pairs");
+    unpaired["pairs"] = json!([[], [], []]);
+
+    for (body, stored, kept) in [
+        (plain("first"), true, "first"),
+        (plain("second"), false, "first"),
+        (unpaired, false, "first"),
+        (paired("third"), true, "third"),
+        (paired("fourth"), false, "third"),
+        (plain("fifth"), false, "third"),
+    ] {
+        assert_eq!(post(&app, &body).await.1, json!({ "stored": stored }));
+        let (_, _, body) = get_path(&app, &get_url()).await;
+        assert_eq!(body["translations"].as_array().unwrap().len(), 1);
+        assert_eq!(body["translations"][0]["lines"][0], kept);
+    }
 }
 
 #[tokio::test]

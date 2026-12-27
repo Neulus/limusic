@@ -323,12 +323,23 @@ const SEMIBOLD: [(&str, &[u8]); 6] = [
     ("Google Sans", include_bytes!("../assets/fonts/GoogleSans-600.ttf")),
 ];
 
+const REGULAR: [(&str, &[u8]); 6] = [
+    ("Oxanium", include_bytes!("../assets/fonts/Oxanium-400.ttf")),
+    ("IBM Plex Sans", include_bytes!("../assets/fonts/IBMPlexSans-400.ttf")),
+    ("Montserrat", include_bytes!("../assets/fonts/Montserrat-400.ttf")),
+    ("Outfit", include_bytes!("../assets/fonts/Outfit-400.ttf")),
+    ("DM Sans", include_bytes!("../assets/fonts/DMSans-400.ttf")),
+    ("Google Sans", include_bytes!("../assets/fonts/GoogleSans-400.ttf")),
+];
+
 /// The bundled faces of a weight, in the order a script the first one lacks falls back through.
 fn outline_faces(weight: gpui::FontWeight) -> &'static [(&'static str, &'static [u8])] {
     if weight.0 >= 700. {
         &BOLD
-    } else {
+    } else if weight.0 >= 600. {
         &SEMIBOLD
+    } else {
+        &REGULAR
     }
 }
 
@@ -353,21 +364,16 @@ pub fn outline_face(family: &str, weight: gpui::FontWeight, letter: char) -> &'s
 /// Load the bundled faces. Once, at startup.
 pub fn load_fonts(cx: &mut App) {
     let fonts = fonts!(
-        "Oxanium-400.ttf",
         "Oxanium-500.ttf",
-        "IBMPlexSans-400.ttf",
         "IBMPlexSans-500.ttf",
-        "Montserrat-400.ttf",
         "Montserrat-500.ttf",
-        "Outfit-400.ttf",
         "Outfit-500.ttf",
-        "DMSans-400.ttf",
         "DMSans-500.ttf",
-        "GoogleSans-400.ttf",
         "GoogleSans-500.ttf",
     );
-    let bold = BOLD.iter().chain(&SEMIBOLD).map(|(_, b)| Cow::Borrowed(*b));
-    if let Err(e) = cx.text_system().add_fonts(fonts.into_iter().chain(bold).collect()) {
+    let outlined =
+        BOLD.iter().chain(&SEMIBOLD).chain(&REGULAR).map(|(_, face)| Cow::Borrowed(*face));
+    if let Err(e) = cx.text_system().add_fonts(fonts.into_iter().chain(outlined).collect()) {
         tracing::warn!("bundled fonts not loaded, using the system's: {e}");
     }
 }

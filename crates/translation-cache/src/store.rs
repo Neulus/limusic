@@ -1,4 +1,5 @@
-//! SQLite persistence: one row per (lyrics_hash, lang, model), first write wins.
+//! SQLite persistence: one row per (lyrics_hash, lang, model). The first write wins, except that a
+//! row without pairs gives way to one with them.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,8 @@ pub struct StoredTranslation {
     pub model: String,
     /// JSON array `[string|null, …]` exactly as stored (validated on insert, served verbatim).
     pub lines: Box<RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairs: Option<Box<RawValue>>,
     pub created_at: i64,
 }
 
@@ -54,26 +57,39 @@ impl Store {
                  model       TEXT NOT NULL,
                  lines       TEXT NOT NULL,
                  created_at  INTEGER NOT NULL,
+                 pairs       TEXT,
                  PRIMARY KEY (lyrics_hash, lang, model)
              );",
         )?;
+        let has_pairs = conn
+            .prepare("SELECT 1 FROM pragma_table_info('translations') WHERE name = 'pairs'")?
+            .exists([])?;
+        if !has_pairs {
+            conn.execute("ALTER TABLE translations ADD COLUMN pairs TEXT", [])?;
+        }
         Ok(Store { conn: Arc::new(Mutex::new(conn)) })
     }
 
-    /// Inserts unless the key already exists. Returns whether this call stored the row.
-    pub async fn insert(
+    /// Stores unless the key is taken; a row with pairs still replaces one without. Returns
+    /// whether this call stored the row.
+    pub async fn put(
         &self,
         lyrics_hash: String,
         lang: String,
         model: String,
         lines_json: String,
+        pairs_json: Option<String>,
     ) -> Result<bool, StoreError> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         self.blocking(move |conn| {
             let changed = conn.execute(
-                "INSERT OR IGNORE INTO translations (lyrics_hash, lang, model, lines, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![lyrics_hash, lang, model, lines_json, now],
+                "INSERT INTO translations
+                 (lyrics_hash, lang, model, lines, pairs, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (lyrics_hash, lang, model) DO UPDATE SET
+                 lines = excluded.lines, pairs = excluded.pairs, created_at = excluded.created_at
+                 WHERE translations.pairs IS NULL AND excluded.pairs IS NOT NULL",
+                params![lyrics_hash, lang, model, lines_json, pairs_json, now],
             )?;
             Ok(changed == 1)
         })
@@ -88,19 +104,21 @@ impl Store {
     ) -> Result<Vec<StoredTranslation>, StoreError> {
         self.blocking(move |conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT model, lines, created_at FROM translations
+                "SELECT model, lines, pairs, created_at FROM translations
                  WHERE lyrics_hash = ?1 AND lang = ?2
                  ORDER BY created_at DESC, rowid DESC",
             )?;
             let rows = stmt.query_map(params![lyrics_hash, lang], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+                let pairs: Option<String> = r.get(2)?;
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, pairs, r.get::<_, i64>(3)?))
             })?;
             let mut out = Vec::new();
             for row in rows {
-                let (model, lines, created_at) = row?;
-                let lines = RawValue::from_string(lines)
-                    .map_err(|e| StoreError(format!("corrupt lines for {model}: {e}")))?;
-                out.push(StoredTranslation { model, lines, created_at });
+                let (model, lines, pairs, created_at) = row?;
+                let corrupt = |e| StoreError(format!("corrupt lines for {model}: {e}"));
+                let lines = RawValue::from_string(lines).map_err(corrupt)?;
+                let pairs = pairs.map(RawValue::from_string).transpose().map_err(corrupt)?;
+                out.push(StoredTranslation { model, lines, pairs, created_at });
             }
             Ok(out)
         })
