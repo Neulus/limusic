@@ -25,6 +25,7 @@ mod eq;
 pub use eq::{spectrum_hz, Band, BandKind, EqCurve, SPECTRUM_BANDS};
 
 mod starve;
+mod vocals;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -39,6 +40,8 @@ pub enum Error {
     Reverb(String),
     #[error("The equalizer isn't available: {0}")]
     Equalizer(String),
+    #[error("The vocals can't be mixed in: {0}")]
+    Vocals(String),
     #[error("Invalid playback effect values")]
     InvalidParams,
 }
@@ -127,6 +130,18 @@ fn is_ao_init_failed(e: &libmpv2::Error) -> bool {
     }
 }
 
+/// mpv's log line for a PulseAudio stream that is no longer there. When WirePlumber restarts and
+/// finds no output yet (Bluetooth headphones come back seconds later), PipeWire's PulseAudio server
+/// drops the stream and tells nobody: mpv believes it is playing, the position never moves, and no
+/// error reaches the app (#948). mpv only finds out here: when it starts a paused stream again, or
+/// when it asks a playing one how far it is. Its own PipeWire output does get told.
+// shortcut: matches mpv's wording; watch for a frozen position if a new mpv changes it.
+fn output_dropped(prefix: &str, text: &str) -> bool {
+    prefix == "ao/pulse"
+        && (text.starts_with("pa_stream_cork() failed")
+            || text.starts_with("pa_stream_update_timing_info() failed"))
+}
+
 /// The player. Wraps `Arc<Mpv>` (Send+Sync); an event loop runs on a dedicated OS thread per deck
 /// and pumps [`PlayerEvent`]s into a channel taken once via [`Player::take_events`].
 pub struct Player {
@@ -143,6 +158,9 @@ struct AudioFilters {
     reverb: Reverb,
     /// The equalizer's filters (`eq.rs`), whose values are not part of the chain's text.
     eq: eq::Slots,
+    /// The filter that mixes a prepared song's vocals in (`vocals.rs`), at a level that is not part
+    /// of the chain's text.
+    vocals: bool,
     /// The spectrum's entry on each deck, for a sound of this many channels; 0 for none.
     meter: [u8; 2],
 }
@@ -261,6 +279,8 @@ struct Decks {
     /// into the one behind it. Mirrored here because the trigger runs on the event thread, where
     /// asking mpv for a property can stall the pump.
     loop_file: AtomicBool,
+    /// The lookahead is the playing song once more ([`Player::enqueue_again`]).
+    next_again: AtomicBool,
     /// The URL `load` was told is a live broadcast (#424), so the event thread can tell which
     /// file is on air by its `path`. By path, not a flag: a gapless advance into the lookahead
     /// changes the file without a `load`, and the next track must not inherit "live".
@@ -377,6 +397,7 @@ fn new_mpv(cache_dir: &str) -> Result<Mpv, Error> {
     // unwanted sample at EOF and an audible pop between otherwise-continuous tracks. FFmpeg's
     // demuxer rounds the padding correctly without altering the stream bytes.
     mpv.set_property("demuxer", "lavf")?;
+    check_certificates(&mpv)?;
     // A live broadcast (#424) normally arrives as the one rendition the app picked from its HLS
     // master playlist. When the app hands over the master instead, mpv's default takes the
     // largest rendition, 1080p muxed picture at ~4.5 Mbit/s for a picture that is never decoded.
@@ -447,6 +468,27 @@ fn new_mpv(cache_dir: &str) -> Result<Mpv, Error> {
     mpv.set_property("stream-lavf-o", LAVF_FILE_OPTS)?;
     request_mpv_log(&mpv);
     Ok(mpv)
+}
+
+/// Where the systems this app runs on keep their list of certificate authorities: Debian, Ubuntu
+/// and Arch, then Fedora (two places), openSUSE, macOS.
+const CA_LISTS: [&str; 5] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+];
+
+/// Have mpv check a server's certificate, against the system's own list. Its default differs from
+/// one version to the next, and the list a bundled library looks for is where it was built, not
+/// where it runs. Windows and a system with no list found keep mpv's default.
+pub(crate) fn check_certificates(mpv: &Mpv) -> libmpv2::Result<()> {
+    if let Some(list) = CA_LISTS.iter().find(|p| std::path::Path::new(p).is_file()) {
+        mpv.set_property("tls-ca-file", *list)?;
+        mpv.set_property("tls-verify", "yes")?;
+    }
+    Ok(())
 }
 
 /// ffmpeg's HTTP reader options for one googlevideo file: the reconnect set `new_mpv` explains.
@@ -526,6 +568,7 @@ impl Player {
                 semitones: 0,
                 reverb: Reverb::default(),
                 eq: eq::Slots::default(),
+                vocals: false,
                 meter: [0; 2],
             }),
             eq: Mutex::default(),
@@ -547,6 +590,7 @@ impl Player {
             fading: AtomicBool::new(false),
             fade_gen: AtomicU64::new(0),
             pending: Mutex::new(None),
+            next_again: AtomicBool::new(false),
             loop_file: AtomicBool::new(false),
             live_url: Mutex::new(None),
             cache_dir: cache_dir.to_owned(),
@@ -651,7 +695,8 @@ impl Player {
     /// crossfade is on instead of cutting it. Returns whether it is fading: the overlap starts
     /// once the new file is open, and until then the old track plays on.
     ///
-    /// Only for a change to another track. A reload of the same song (karaoke on or off, the
+    /// Only for a change to another track, and only while the user wants those faded (the app asks
+    /// its `crossfade_manual` setting). A reload of the same song (karaoke on or off, the
     /// song/video switch) would overlap the song with itself, a fraction of a second behind, so
     /// those call [`Self::load`]. A broadcast (`live`, #424) has no track position to fade at and
     /// always takes the plain load. A skip that lands mid-fade ends that fade first, so it still
@@ -728,12 +773,12 @@ impl Player {
     }
 
     /// Whether this change should overlap at all: crossfade is on, and there is a track playing
-    /// to fade out of. A running fade counts as playing even before its incoming deck is
-    /// unpaused: `start_crossfade` publishes `fading` first (on Linux the deck also changes audio
-    /// output and seeks before it starts), and in that window the outgoing track is what is heard.
-    /// [`Self::settle_fade`] waits the swap out, so [`Self::manual_fade_len`] then reads the
-    /// incoming deck's settled `pause`.
+    /// to fade out of. Asked under the swap lock: a fade that is just starting has already moved to
+    /// the incoming deck but not unpaused it yet, and a skip landing there took it for a paused
+    /// player and cut. A running fade counts as playing for the same reason: the outgoing track is
+    /// what is heard, and [`Self::settle_fade`] then waits it out.
     fn wants_manual_fade(&self) -> bool {
+        let _swap = self.decks.pending.lock().unwrap();
         self.decks.crossfade_ms.load(Ordering::Relaxed) > 0
             && !self.is_idle()
             && (self.decks.fading.load(Ordering::Acquire)
@@ -850,6 +895,17 @@ impl Player {
     /// inherit the currently-set headers. Phase 1 direct-URL clients need no per-track cookies,
     /// so this is fine; per-track header divergence is a Phase 2+ concern (WEB_REMIX `&pot=`).
     pub fn enqueue(&self, url: &str) -> Result<(), Error> {
+        self.enqueue_next(url, false)
+    }
+
+    /// [`Self::enqueue`] for the song that is playing, coming round again (a queue of one on
+    /// repeat). With crossfade on it starts when the song has played to its end, never over it: an
+    /// overlap of a song with itself sounds like its last seconds were skipped.
+    pub fn enqueue_again(&self, url: &str) -> Result<(), Error> {
+        self.enqueue_next(url, true)
+    }
+
+    fn enqueue_next(&self, url: &str, again: bool) -> Result<(), Error> {
         if self.decks.crossfade_ms.load(Ordering::Relaxed) == 0 {
             self.mpv().command("loadfile", &[&quoted(url), "append"])?;
             return Ok(());
@@ -863,6 +919,7 @@ impl Player {
         // `fading` and drops the arm under it too, so the handoff from an armed change to a running
         // fade has no moment where neither flag holds a lookahead back.
         let mut pending = self.decks.pending.lock().unwrap();
+        self.decks.next_again.store(again, Ordering::Release);
         if self.decks.fading.load(Ordering::Acquire) {
             *pending = Some(url.to_owned());
             return Ok(());
@@ -1317,7 +1374,15 @@ fn ensure_reverb_asset(decks: &Decks, preset: u8) -> Result<std::path::PathBuf, 
 
 fn apply_filters(decks: &Decks, deck: usize, af: &AudioFilters) -> Result<(), Error> {
     let Some(mpv) = decks.mpv(deck) else { return Ok(()) };
-    let mut chain = af_chain(af.gain[deck], 0, 1.0);
+    // The vocals go in before the gain: its limiter has to see the peaks of both together.
+    let mut chain = if af.vocals { vocals::entry(decks) } else { String::new() };
+    let gain = af_chain(af.gain[deck], 0, 1.0);
+    if !gain.is_empty() {
+        if !chain.is_empty() {
+            chain.push(',');
+        }
+        chain.push_str(&gain);
+    }
     if !af.eq.is_empty() {
         if !chain.is_empty() {
             chain.push(',');
@@ -1612,6 +1677,8 @@ fn event_loop(mut ev: EventContext, deck: usize, decks: Arc<Decks>) {
     let mut paused = false;
     let mut idle = true;
     let mut playing = false;
+    // The last `ao-reload` for a stream the sound server had dropped ([`output_dropped`]).
+    let mut reloaded: Option<std::time::Instant> = None;
     loop {
         match ev.wait_event(1.0) {
             Some(Ok(event)) => {
@@ -1703,6 +1770,22 @@ fn event_loop(mut ev: EventContext, deck: usize, decks: Arc<Decks>) {
                     // that says where a stall is.
                     Event::LogMessage { prefix, level, text, .. } => {
                         let text = text.trim_end();
+                        // Asked of mpv, not read from `paused`: this message comes before the
+                        // unpause it belongs to. Only while playing, so nothing opens an output
+                        // the user has paused. With no output to open, the file ends as
+                        // `AudioDeviceLost` and waits for play. The gap between two is for a
+                        // server that drops the new stream as well.
+                        if output_dropped(prefix, text)
+                            && reloaded.is_none_or(|t| t.elapsed() > Duration::from_secs(2))
+                        {
+                            if let Some(mpv) = decks.mpv(deck) {
+                                if !mpv.get_property::<bool>("pause").unwrap_or(true) {
+                                    tracing::warn!(deck, "sound stream gone, opening a new one");
+                                    let _ = mpv.command("ao-reload", &[]);
+                                    reloaded = Some(std::time::Instant::now());
+                                }
+                            }
+                        }
                         // Everything below `warn` lands at `info`, not `debug`: the app's default
                         // filter is `info`, so a `debug!` here would be silently dropped and
                         // setting `LIMUSIC_MPV_LOG` would appear to do nothing. mpv only sends
@@ -1751,6 +1834,16 @@ fn event_loop(mut ev: EventContext, deck: usize, decks: Arc<Decks>) {
                         // A manual change is under way and the app already moved on: advancing
                         // here would skip the track the user picked.
                         EOF if live() && decks.manual_fade_ms.load(Ordering::Acquire) > 0 => None,
+                        // The song again ([`Player::enqueue_again`]), waiting on the other deck:
+                        // no overlap, that deck simply takes over. It sends the `TrackEnded`.
+                        EOF if live()
+                            && decks.preloaded.load(Ordering::Acquire)
+                            && decks.next_again.load(Ordering::Acquire) =>
+                        {
+                            let t = Transition { fade: 0.0, advance: true, rewind: 0.0 };
+                            start_crossfade(&decks, deck, t);
+                            None
+                        }
                         EOF => Some(PlayerEvent::TrackEnded),
                         // STOP/QUIT/REDIRECT are deliberate (loadfile replace, shutdown) — ignore.
                         // ERROR never reaches this arm: libmpv2 surfaces end-file-with-error as
@@ -2035,12 +2128,14 @@ struct Transition {
 }
 
 /// Called on every position tick of the active deck. Everything has to line up: crossfading is on,
-/// the next track is already loaded and paused on the other deck, no fade is running, and this
-/// track is not looping (repeat-one never ends, so it must never fade into anything).
+/// the next track is already loaded and paused on the other deck and isn't this one again, no fade
+/// is running, and this track is not looping (repeat-one never ends, so it must never fade into
+/// anything).
 fn maybe_crossfade(decks: &Arc<Decks>, deck: usize, pos: f64, duration: f64) {
     if decks.loop_file.load(Ordering::Relaxed)
         || decks.fading.load(Ordering::Acquire)
         || !decks.preloaded.load(Ordering::Acquire)
+        || decks.next_again.load(Ordering::Acquire)
     {
         return;
     }
@@ -2139,6 +2234,11 @@ fn start_crossfade(decks: &Arc<Decks>, from: usize, t: Transition) {
             let _ = incoming.command("seek", &[&t.rewind.to_string(), "absolute"]);
         }
         if play {
+            // Nothing to fade: heard from its first sample, not from the ramp's first step.
+            if t.fade <= 0.0 {
+                let vol = decks.volume.load(Ordering::Relaxed);
+                let _ = incoming.set_property("volume", fade_volume(vol, decks.ducked()));
+            }
             let _ = incoming.set_property("pause", false);
         }
         play
@@ -2519,6 +2619,10 @@ mod tests {
         // What bounds the retries on every FFmpeg, the AppImage's 6.1 included (issue #188):
         // see `new_mpv` and `a_connection_dying_at_the_same_byte_ends_the_track`.
         assert!(lavf.contains("reconnect_delay_max=2"), "retry bound missing: {lavf}");
+
+        if super::CA_LISTS.iter().any(|l| std::path::Path::new(l).is_file()) {
+            assert!(p.mpv().get_property::<bool>("tls-verify").unwrap());
+        }
 
         // The proxy has to reach the audio bytes, not just the API calls (#241), and a proxy mpv
         // takes but ffmpeg ignores is worse than none: it looks applied and streams direct.
@@ -3267,6 +3371,19 @@ mod tests {
         // Found through any driver, so a pick returns even when the sound fell back to another.
         let pulse = "pulse/alsa_output.analog-stereo";
         assert_eq!(super::device_target(pulse, &all), pulse);
+    }
+
+    #[test]
+    fn a_dropped_sound_stream_is_told_from_other_mpv_errors() {
+        // mpv 0.42's own line after a WirePlumber restart (#948).
+        assert!(super::output_dropped("ao/pulse", "pa_stream_cork() failed: No such entity"));
+        assert!(super::output_dropped(
+            "ao/pulse",
+            "pa_stream_update_timing_info() failed: Internal error"
+        ));
+        // A stream that has only just started has no timing yet either.
+        assert!(!super::output_dropped("ao/pulse", "pa_stream_get_timing_info() failed: No data"));
+        assert!(!super::output_dropped("ffmpeg", "pa_stream_cork() failed: No such entity"));
     }
 
     #[test]

@@ -40,10 +40,12 @@ pub enum From {
     /// A queue row, by its index: the menu can take it out. Ticked while others are, it has them
     /// too, as [`From::Picked`].
     Queue(usize, Option<Many>),
+    /// The queue's playing row, which can't leave the queue.
+    Playing,
     /// A row of a playlist you can edit: the menu can take it out or move it, through the page.
     Playlist(Yours),
-    /// A ticked row while others are ticked with it: Save to playlist, a drag and a move take all of
-    /// them (`TrackRow`'s `rowAdd`). The remove, if any, is still this row's own.
+    /// A ticked row while others are ticked with it: Save to playlist, Play next, Add to queue, a drag
+    /// and a move take all of them (`TrackRow`'s `rowAdd`). The remove, if any, is still this row's own.
     Picked(Many, Option<Yours>),
     /// The player's ⋮ (`linksOnly`): the queue items are the bar's own.
     Bar,
@@ -83,7 +85,6 @@ pub enum Act {
 /// What the menu offers for `song`: a strip of quick actions on top (like, dislike,
 /// save to playlist, share), then saving to a playlist (the one last used in a click, the rest in a
 /// submenu), the queue and radio, where to go, and from the queue or your playlist, taking it out.
-// shortcut: no edit scrobble; left out of M3's gaps.
 pub fn track_menu(
     menu: PopupMenu,
     song: &SongItem,
@@ -97,7 +98,7 @@ pub fn track_menu(
             .icon(Icon::new(Hi(icon)))
             .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| f(cx))
     };
-    // What Save and the playlist rows add: the ticked rows when opened from a selection.
+    // What Save, the playlist rows and the queue's take: the ticked rows when opened from a selection.
     let songs = match &from {
         From::Picked(many, _) | From::Queue(_, Some(many)) => many(cx),
         _ => vec![song.clone()],
@@ -106,20 +107,33 @@ pub fn track_menu(
     if !local {
         menu = menu.item(strip(song, songs.clone(), cx)).separator();
     }
-    menu = playlist_rows(menu, songs, window, cx).separator();
+    menu = playlist_rows(menu, songs.clone(), window, cx).separator();
+    // Not red: it only changes what plays next, and red is for what leaves your playlist (D125).
+    let unqueue = |ix: usize| {
+        item(
+            &t("player.remove_from_queue"),
+            "Delete02Icon",
+            Rc::new(move |cx| {
+                nav::run(cx, move |st| Box::pin(async move { st.remove_from_queue(ix).await }))
+            }),
+        )
+    };
     if !matches!(from, From::Bar) {
-        let (s, s2) = (song.clone(), song.clone());
+        let (s, s2) = (songs.clone(), songs);
         menu = menu
             .item(item(
                 &t("player.play_next"),
                 "ArrowUpNarrowWideIcon",
-                Rc::new(move |cx| nav::enqueue(cx, vec![s.clone()], true, None, None)),
+                Rc::new(move |cx| nav::enqueue(cx, s.clone(), true, None, None)),
             ))
             .item(item(
                 &t("player.add_to_queue"),
                 "ArrowDownWideNarrowIcon",
-                Rc::new(move |cx| nav::enqueue(cx, vec![s2.clone()], false, None, None)),
+                Rc::new(move |cx| nav::enqueue(cx, s2.clone(), false, None, None)),
             ));
+        if let From::Queue(ix, None) = &from {
+            menu = menu.item(unqueue(*ix));
+        }
     }
     if !local {
         let s = song.clone();
@@ -193,6 +207,18 @@ pub fn track_menu(
         .chain(linked)
         .chain(song.album.clone());
     menu = super::share::copy_names(menu, names, window, cx);
+    // How this one scrobbles, for good (#404): for who scrobbles, and one song at a time.
+    let many = matches!(from, From::Picked(..) | From::Queue(_, Some(_)));
+    if !many && limusic_core::lastfm::scrobbling(&nav::state(cx)) {
+        let song = song.clone();
+        menu = menu.item(
+            PopupMenuItem::new(t("player.edit_scrobble"))
+                .icon(Icon::new(Hi("PencilEdit02Icon")))
+                .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    super::open_scrobble_edit(song.clone(), window, cx)
+                }),
+        );
+    }
     // Where it sits in your playlist, for a list too long to drag across.
     if let From::Playlist(yours) | From::Picked(_, Some(yours)) = &from {
         let moves = [
@@ -233,17 +259,24 @@ pub fn track_menu(
                 }),
         );
     }
-    if let From::Queue(ix, _) = from {
-        menu = menu.item(
-            item(
-                &t("player.remove_from_queue"),
-                "Delete02Icon",
-                Rc::new(move |cx| {
-                    nav::run(cx, move |st| Box::pin(async move { st.remove_from_queue(ix).await }))
-                }),
-            )
-            .danger(true),
-        );
+    // Among several ticked, Play next and Add to queue take them all and this only its row: apart.
+    if let From::Queue(ix, Some(_)) = &from {
+        menu = menu.item(unqueue(*ix));
+    }
+    // Playing from your playlist: out of that too (#1049). Not among several ticked, where it would
+    // read as all of them.
+    let row = match from {
+        From::Queue(ix, None) => Some(Some(ix)),
+        From::Playing | From::Bar => Some(None),
+        _ => None,
+    };
+    if let Some(row) = row.and_then(|ix| super::queue::playlist_row(song, ix, cx)) {
+        let video = song.video_id.clone();
+        let remove = Rc::new(move |cx: &mut App| {
+            super::queue::remove_from_playlist(video.clone(), row.clone(), cx)
+        });
+        let entry = item(&t("player.remove_from_this_playlist"), "PlayListRemoveIcon", remove);
+        menu = menu.item(entry.danger(true));
     }
     match from {
         From::Playlist(yours) | From::Picked(_, Some(yours)) => {
@@ -538,29 +571,36 @@ pub fn pick_row(
         row_face(&key, &copy, opts, look, false, base, cx).into_any_element()
     });
     let menu_song = song.clone();
-    // Dropped on a playlist in the sidebar, it goes in (D73), with every song ticked beside it.
-    let dragged = super::sidebar::Dragged::new(song.clone());
-    let picked = match &from {
-        From::Picked(many, _) => Some(many.clone()),
-        _ => None,
-    };
     let row = row_face_with(&id, song, opts, Look::REST, true, None, on_add, cx)
-        .on_click(move |ev, _, cx| on_play(ev, cx))
-        .on_drag(dragged, move |d, grab, _, cx| {
-            if let Some(many) = &picked {
-                d.take(many(cx));
-            }
-            let mut song = d.song.clone();
-            if d.songs().len() > 1 {
-                song.title = tf("selection.count", &[("count", &d.songs().len().to_string())]);
-            }
-            cx.new(|_| super::queue::Ghost { song, grab })
-        });
-    hover::report(row, id, draw)
+        .on_click(move |ev, _, cx| on_play(ev, cx));
+    hover::report(carried(row, song, &from), id, draw)
         .context_menu(move |menu, window, cx| {
             track_menu(menu, &menu_song, from.clone(), window, cx)
         })
         .into_any_element()
+}
+
+/// `el` drags `song`: dropped on a playlist in the sidebar, it goes in (D73), with every song ticked
+/// beside it.
+pub(super) fn carried(
+    el: gpui::Stateful<gpui::Div>,
+    song: &SongItem,
+    from: &From,
+) -> gpui::Stateful<gpui::Div> {
+    let picked = match from {
+        From::Picked(many, _) => Some(many.clone()),
+        _ => None,
+    };
+    el.on_drag(super::sidebar::Dragged::new(song.clone()), move |d, grab, _, cx| {
+        if let Some(many) = &picked {
+            d.take(many(cx));
+        }
+        let mut song = d.song.clone();
+        if d.songs().len() > 1 {
+            song.title = tf("selection.count", &[("count", &d.songs().len().to_string())]);
+        }
+        cx.new(|_| super::queue::Ghost { song, grab })
+    })
 }
 
 /// A row drawn at `look`. `live` takes clicks and has a bare ⋯ spot (the page's row, or a queue row

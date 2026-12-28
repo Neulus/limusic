@@ -390,6 +390,8 @@ pub struct Stage {
     queue_list: Entity<QueueList>,
     /// The song drawn, so a position tick does not re-render this.
     showing: Option<(String, Option<String>)>,
+    /// The artists and the album under the picture: a long one scrolls under the pointer.
+    names: [Scroll; 2],
     wheel: Pixels,
 }
 
@@ -439,6 +441,7 @@ impl Stage {
             lyrics_view,
             queue_list,
             showing: None,
+            names: Default::default(),
             wheel: px(0.),
         }
     }
@@ -639,6 +642,11 @@ impl Render for Stage {
                 .filter(|a| !a.is_empty());
             let album_id = s.album_id.clone().filter(|_| !local);
             let year = s.year.clone();
+            let [artists, albums] = &self.names;
+            let size_px = f32::from(window.rem_size()) * if columns { 1. } else { 1.125 };
+            let artists = artists.artists("theater-artist", s, size_px, window, cx);
+            let album =
+                album.map(|a| albums.album("theater-album", &a, album_id, size_px, window, cx));
             div()
                 .mt_2()
                 .min_w_0()
@@ -649,13 +657,11 @@ impl Render for Stage {
                 .when(columns, |d| d.text_base())
                 .when(!columns, |d| d.justify_center().text_lg())
                 .when(super::ai::song_is(s, cx), |d| d.child(super::ai::badge(cx)))
-                .child(artist_line("theater-artist", s, None, cx).text_color(fg.opacity(0.75)))
+                .child(artists.text_color(fg.opacity(0.75)))
                 .when_some(album, |d, album| {
-                    d.child(dot())
-                        .child(album_link("theater-album", album, album_id, fg))
-                        .when_some(year, |d, y| {
-                            d.child(dot()).child(selectable("theater-year", y).flex_none())
-                        })
+                    d.child(dot()).child(album).when_some(year, |d, y| {
+                        d.child(dot()).child(selectable("theater-year", y).flex_none())
+                    })
                 })
         });
         let info = div()
@@ -670,6 +676,7 @@ impl Render for Stage {
                     .text_size(px(font(side)))
                     .line_height(relative(1.15))
                     .line_clamp(2)
+                    .text_ellipsis()
                     .when(!columns, |d| d.text_center())
                     .child(selectable("theater-title", title)),
             )
@@ -1113,11 +1120,19 @@ impl Render for Chrome {
                 // Fixed slots for the times, or the row twitches as they tick (#463).
                 .child(div().w(px(44.)).flex_none().text_right().child(clock(position)))
                 .child(if crate::theme::extra(cx).material {
-                    AnyView::from(self.wave.clone())
-                        .cached(gpui::StyleRefinement::default().flex_1().min_w_0().h(px(16.)))
-                        .into_any_element()
+                    let wave = AnyView::from(self.wave.clone())
+                        .cached(gpui::StyleRefinement::default().flex_1().min_w_0().h(px(16.)));
+                    super::chapters::titled(wave.into_any_element(), cx)
                 } else {
-                    range("theater-seek", &self.seek, !can_seek, held, cx).into_any_element()
+                    super::chapters::seek(
+                        "theater-seek",
+                        &self.seek,
+                        !can_seek,
+                        held,
+                        true,
+                        None,
+                        cx,
+                    )
                 })
                 .child(div().w(px(44.)).flex_none().child(clock(duration)))
         };

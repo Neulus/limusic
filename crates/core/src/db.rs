@@ -12,6 +12,9 @@ use rusqlite::{Connection, OptionalExtension};
 const CLEAR_LYRICS: &str =
     "DELETE FROM lyrics_cache WHERE lyrics IS NULL OR json_extract(lyrics, '$.pinned') IS NOT 1";
 
+/// The private session's switch, `"true"` or `"false"`.
+pub(crate) const PRIVATE_KEY: &str = "private_session";
+
 pub struct Db(Mutex<Connection>);
 
 /// The stored-account key (multi-account support): a stable per-Google-account identifier derived
@@ -500,6 +503,12 @@ impl Db {
 
     pub fn set_setting(&self, key: &str, value: &str) {
         let _ = self.try_set_setting(key, value);
+    }
+
+    /// Private session (D202): while it is on, what plays is kept nowhere and told to no one. Not in
+    /// a backup, or restoring one could turn it on unseen.
+    pub fn private_session(&self) -> bool {
+        self.get_setting(PRIVATE_KEY).as_deref() == Some("true")
     }
 
     pub fn try_get_setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
@@ -1112,6 +1121,37 @@ impl Db {
         }
     }
 
+    /// When every song was heard, as `(video_id, played_at, imported)`: what tells an import the
+    /// plays it would count twice (`takeout.rs`).
+    pub fn listen_times(&self) -> Vec<(String, i64, bool)> {
+        all(
+            &self.0.lock().unwrap(),
+            "SELECT video_id, played_at, origin = ?1 FROM listens",
+            [crate::takeout::ORIGIN],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+    }
+
+    /// How many plays came from `origin` ('' is this device).
+    pub fn listens_from(&self, origin: &str) -> i64 {
+        let conn = self.0.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM listens WHERE origin = ?1", [origin], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    /// Take those out again, and the songs nothing else was heard of. False when nothing changed.
+    pub fn forget_listens_from(&self, origin: &str) -> bool {
+        let mut conn = self.0.lock().unwrap();
+        let Ok(tx) = conn.transaction() else { return false };
+        let done = tx.execute("DELETE FROM listens WHERE origin = ?1", [origin]).and_then(|_| {
+            tx.execute(
+                "DELETE FROM listen_songs WHERE video_id NOT IN (SELECT video_id FROM listens)",
+                [],
+            )
+        });
+        done.and_then(|_| tx.commit()).is_ok()
+    }
+
     /// The most-played songs since `since`, as `(song_json, play_count)` ranked by plays and then
     /// by recency. Local files are left out: this is On Repeat, a YouTube Music playlist, and a row
     /// pointing at a path on this disk doesn't belong in it.
@@ -1301,6 +1341,18 @@ impl Db {
              JOIN listen_songs s ON s.video_id = l.video_id GROUP BY l.video_id",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+    }
+
+    /// Every song ever heard, as `(song_json, seconds of its longest play)`: which of an artist's
+    /// songs were really listened to (`stats::unheard`).
+    pub fn longest_plays(&self) -> Vec<(String, i64)> {
+        all(
+            &self.0.lock().unwrap(),
+            "SELECT s.song_json, MAX(l.secs) FROM listens l
+             JOIN listen_songs s ON s.video_id = l.video_id GROUP BY l.video_id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
     }
 

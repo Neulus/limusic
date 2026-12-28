@@ -189,21 +189,15 @@ pub(super) fn artist_copy(
     }))
 }
 
-/// The album beside the artist line (the player view, theater), a link where it has a page.
-pub(super) fn album_link(
-    id: &'static str,
-    album: String,
-    album_id: Option<String>,
-    fg: Hsla,
-) -> gpui::Stateful<Div> {
-    let words = selectable("words", album).when(album_id.is_some(), |d| d.cursor_pointer());
-    div().id(id).min_w_0().truncate().child(words).when_some(album_id, |d, id| {
-        d.hover(move |s| s.text_color(fg).underline()).on_click(move |ev, _, cx| {
-            if !dragged(ev) {
-                super::nav::go(super::nav::Page::Album(id.clone()), cx)
-            }
-        })
-    })
+/// The artist line as it is drawn: the runs' own text, or `song.artists` when nothing links. The
+/// scroll measures this, so the copy it carries behind lines up with the first.
+pub(super) fn artist_text(song: &SongItem) -> String {
+    let runs = &song.artist_runs;
+    if runs.iter().any(|r| r.id.is_some()) {
+        runs.iter().map(|r| r.text.as_str()).collect()
+    } else {
+        song.artists.clone()
+    }
 }
 
 /// Blank space between a scrolling line and the copy chasing it, in px (`Marquee.svelte`'s GAP).
@@ -233,9 +227,95 @@ pub(super) struct Scroll {
     run: RefCell<Option<(u64, f32, Instant)>>,
     /// The next step's frame is already asked for.
     queued: Rc<Cell<bool>>,
+    /// Held at its start, cut short like any line: one that scrolls only under the pointer.
+    parked: Cell<bool>,
+    /// Set in the heading font, which is measured with it.
+    heading: bool,
 }
 
 impl Scroll {
+    /// A line its caller draws in `theme::heading()`.
+    pub(super) fn heading() -> Self {
+        Scroll { heading: true, ..Default::default() }
+    }
+
+    /// The artists under a big cover (the player view, theater), at `size` px. Cut short at rest;
+    /// under the pointer a line too long for its box scrolls, so it can be read (#957).
+    pub(super) fn artists(
+        &self,
+        id: &'static str,
+        song: &SongItem,
+        size: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Stateful<Div> {
+        let hover = super::motion::Hover::new(&gpui::ElementId::from(id), window, cx);
+        let cx: &App = cx;
+        self.parked.set(!hover.on);
+        let text = artist_text(song);
+        let box_w = self.box_w.get();
+        // Too long, it is one text at rest: cut run by run, a run with no room left goes without its
+        // "…" and leaves a hole (#980). Under the pointer the names are links again.
+        let cut = !super::motion::still(cx)
+            && box_w > 0.
+            && self.width(&text, size, FontWeight::NORMAL, window, cx) > box_w + 1.;
+        let line = self.line(
+            &text,
+            0,
+            size,
+            FontWeight::NORMAL,
+            window,
+            cx,
+            || match cut {
+                true => div().min_w_0().truncate().child(text.clone()).into_any_element(),
+                false => artist_line(id, song, None, cx).into_any_element(),
+            },
+            |live| artist_copy(id, song, live, None, cx).into_any_element(),
+        );
+        hover.track(line.id(id))
+    }
+
+    /// The album beside them, scrolling the same way; a link where it has a page. The link is the
+    /// whole strip: mid-pass the copy under the pointer can be the trailing one.
+    pub(super) fn album(
+        &self,
+        id: &'static str,
+        album: &str,
+        album_id: Option<String>,
+        size: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Stateful<Div> {
+        let hover = super::motion::Hover::new(&gpui::ElementId::from(id), window, cx);
+        let cx: &App = cx;
+        self.parked.set(!hover.on);
+        let fg = cx.theme().foreground;
+        let link = album_id.is_some();
+        let words = || selectable("words", album.to_owned()).when(link, |d| d.cursor_pointer());
+        let line = self.line(
+            album,
+            0,
+            size,
+            FontWeight::NORMAL,
+            window,
+            cx,
+            || div().min_w_0().truncate().child(words()).into_any_element(),
+            |live| match live {
+                true => words().into_any_element(),
+                false => album.to_owned().into_any_element(),
+            },
+        );
+        hover.track(line.id(id)).when_some(album_id, |d, id| {
+            d.cursor_pointer().hover(move |s| s.text_color(fg).underline()).on_click(
+                move |ev, _, cx| {
+                    if !dragged(ev) {
+                        super::nav::go(super::nav::Page::Album(id.clone()), cx)
+                    }
+                },
+            )
+        })
+    }
+
     /// The line `text`: `fit` draws it when it fits its box, `copy` draws the two copies when it
     /// scrolls (both inert: the caller makes the strip they sit in the click target). `token` says
     /// what the line is about (the track): a new one starts the pass over, so a line that reads the
@@ -253,12 +333,13 @@ impl Scroll {
     ) -> Div {
         // Before anything else, so a track whose title happens to fit still resets the pass the
         // next track starts.
-        if self.token.replace(Some(token)) != Some(token) {
+        let parked = self.parked.get();
+        if self.token.replace(Some(token)) != Some(token) || parked {
             self.run.take();
         }
         let text_w = self.width(text, size, weight, window, cx);
         let box_w = self.box_w.get();
-        let moving = !super::motion::still(cx) && box_w > 0. && text_w > box_w + 1.;
+        let moving = !parked && !super::motion::still(cx) && box_w > 0. && text_w > box_w + 1.;
         let dx =
             if moving { self.advance(super::motion::hash(text), text_w, window, cx) } else { 0. };
         let measured = self.box_w.clone();
@@ -307,7 +388,8 @@ impl Scroll {
     /// title scrolls its passes once a track, not each time the window comes back. Every frame
     /// repaints the whole window on the GPU (a tester's integrated graphics sat at 70% while a
     /// title scrolled at the refresh rate), so the line lands on whole screen pixels and asks for
-    /// its next frame when it has moved one.
+    /// its next frame when it has moved one of the layout's: at 2x a screen pixel is half of that,
+    /// and asked for twice the frames, each four times the size (D199).
     fn advance(&self, key: u64, text_w: f32, window: &mut Window, cx: &App) -> f32 {
         let pass = (text_w + MARQUEE_GAP) / MARQUEE_SPEED;
         let now = Instant::now();
@@ -328,7 +410,7 @@ impl Scroll {
         let scale = window.scale_factor();
         if window.is_visible() && !self.queued.replace(true) {
             let (view, queued) = (window.current_view(), self.queued.clone());
-            let step = Duration::from_secs_f32(1. / (MARQUEE_SPEED * scale));
+            let step = Duration::from_secs_f32(1. / MARQUEE_SPEED);
             window
                 .spawn(cx, async move |cx| {
                     cx.background_executor().timer(step).await;
@@ -349,13 +431,16 @@ impl Scroll {
         window: &mut Window,
         cx: &App,
     ) -> f32 {
-        let family = cx.theme().font_family.clone();
+        let family = match self.heading {
+            true => theme::heading(),
+            false => cx.theme().font_family.clone(),
+        };
         let key = super::motion::hash((text, size.to_bits(), weight.0.to_bits(), family.as_str()));
         let cached = *self.shaped.borrow();
         if cached.0 == key && cached.1 > 0. {
             return cached.1;
         }
-        let width = text_width(text, size, weight, window, cx);
+        let width = width_in(family, text, size, weight, window);
         *self.shaped.borrow_mut() = (key, width);
         width
     }
@@ -369,11 +454,21 @@ pub(super) fn text_width(
     window: &Window,
     cx: &App,
 ) -> f32 {
+    width_in(cx.theme().font_family.clone(), text, size, weight, window)
+}
+
+fn width_in(
+    family: SharedString,
+    text: &str,
+    size: f32,
+    weight: FontWeight,
+    window: &Window,
+) -> f32 {
     let line = text.replace('\n', " ");
     let run = TextRun {
         len: line.len(),
         font: Font {
-            family: cx.theme().font_family.clone(),
+            family,
             weight,
             style: FontStyle::Normal,
             features: FontFeatures::default(),
@@ -535,7 +630,7 @@ pub(super) fn error_state(
     let (title, body) = if offline {
         (t("errors.offline_title"), t("errors.offline_body"))
     } else {
-        (t("errors.generic_title"), msg.to_owned())
+        (t("errors.generic_title"), super::toast::words(msg))
     };
     div()
         .py_6()
@@ -762,6 +857,22 @@ pub(super) fn range_in(
     art: Option<Hsla>,
     cx: &App,
 ) -> AnyElement {
+    range_cut(id, state, disabled, held, thumb, art, &[], cx)
+}
+
+/// [`range_in`] with its track in pieces, a gap at each of `cuts` (shares of its length, going up):
+/// a seek bar's chapters.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn range_cut(
+    id: &'static str,
+    state: &Entity<SliderState>,
+    disabled: bool,
+    held: bool,
+    thumb: bool,
+    art: Option<Hsla>,
+    cuts: &[f32],
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let material = theme::extra(cx).material;
     let fill = art.unwrap_or(theme.primary);
@@ -773,7 +884,8 @@ pub(super) fn range_in(
         theme.muted
     };
     if !material {
-        return plain_range(id, state, disabled, held, thumb, fill, rest, cx); // Fork
+        return plain_range(id, state, disabled, held, thumb, fill, rest, cuts, cx);
+        // Fork
     }
     let pct = state.read(cx).percentage().end;
     // Over a picture the track keeps its 4px (`:not(.on-art)`); the thumb is Material's.
@@ -808,7 +920,7 @@ pub(super) fn range_in(
                 .bg(fill)
         });
         hover
-            .track(body(id, &state, disabled, track, fill, rest, pct, knob).id(id))
+            .track(body(id, &state, disabled, track, fill, rest, pct, &[], knob).id(id))
             .into_any_element()
     })
     .into_any_element()
@@ -824,6 +936,7 @@ pub(super) fn plain_range(
     thumb: bool,
     fill: Hsla,
     rest: Hsla,
+    cuts: &[f32],
     cx: &App,
 ) -> AnyElement {
     let pct = state.read(cx).percentage().end;
@@ -841,7 +954,58 @@ pub(super) fn plain_range(
             .opacity(if held { 1. } else { 0. })
             .group_hover(id, |s| s.opacity(1.))
     });
-    body(id, state, disabled, 4., fill, rest, pct, knob).into_any_element()
+    body(id, state, disabled, 4., fill, rest, pct, cuts, knob).into_any_element()
+}
+
+/// [`range`] standing up, as tall as its box: the volume where the bar has no room for a flat one.
+/// Its thumb always shows, for it only comes up to be used.
+pub(super) fn range_tall(state: &Entity<SliderState>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let material = theme::extra(cx).material;
+    let (fill, card) = (theme.primary, Hsla { a: 1., ..theme::extra(cx).card });
+    let (track, rest) = if material { (6., theme.secondary) } else { (4., theme.muted) };
+    let (w, h) = if material { (22., 8.) } else { (12., 12.) };
+    let pct = state.read(cx).percentage().end;
+    let tall = gpui::Axis::Vertical;
+    let thumb = SliderThumb::new(state)
+        .axis(tall)
+        .absolute()
+        .left(px((track - w) / 2.))
+        .bottom(relative(pct))
+        .mb(px(-h / 2.))
+        .w(px(w))
+        .h(px(h))
+        .rounded_full()
+        .when(material, |d| d.border_2().border_color(card))
+        .bg(fill);
+    div()
+        .h_full()
+        .w(px(24.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            Slider::new(state).axis(tall).size_full().cursor_pointer().child(
+                SliderTrack::new(state).axis(tall).size_full().flex().justify_center().child(
+                    SliderIndicator::new(state)
+                        .relative()
+                        .h_full()
+                        .w(px(track))
+                        .rounded_full()
+                        .bg(rest)
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .w_full()
+                                .h(relative(pct))
+                                .rounded_full()
+                                .bg(fill),
+                        )
+                        .child(thumb),
+                ),
+            ),
+        )
+        .into_any_element()
 }
 
 /// shadcn's `<Slider>` (Settings, the sound effects): [`range`], but Material You's (D130) is a
@@ -872,10 +1036,31 @@ pub(super) fn slider(
             .border_color(Hsla { a: 1., ..theme::extra(cx).card })
             .bg(theme.primary)
     });
-    body(id, state, disabled, 12., theme.primary, theme.secondary, pct, knob).into_any_element()
+    body(id, state, disabled, 12., theme.primary, theme.secondary, pct, &[], knob)
+        .into_any_element()
 }
 
-/// A range's slider: the track at `track` px, filled to `pct`, and its thumb, if any.
+/// `cuts` where a line `w` long has room for them. Thirty on a short bar leave a row of dots: it
+/// is drawn whole then, and a chapter still tells its name under the pointer.
+pub(super) fn roomy(cuts: &[f32], w: f32, least: f32) -> &[f32] {
+    if w / (cuts.len() + 1) as f32 >= least {
+        cuts
+    } else {
+        &[]
+    }
+}
+
+/// The whole pixels each piece of a line `w` long takes between its `cuts`, `half` a gap left out on
+/// either side of each. One too short to show is dropped.
+fn pieces(cuts: &[f32], w: f32, half: f32) -> Vec<(f32, f32)> {
+    let at = |c: f32| (c * w).round();
+    let from = std::iter::once(0.).chain(cuts.iter().map(|c| at(*c) + half));
+    let to = cuts.iter().map(|c| at(*c) - half).chain([w]);
+    from.zip(to).filter(|(a, b)| b - a >= 1.).collect()
+}
+
+/// A range's slider: the track at `track` px in pieces between `cuts`, filled to `pct`, and its
+/// thumb, if any.
 #[allow(clippy::too_many_arguments)]
 fn body(
     id: &'static str,
@@ -885,8 +1070,10 @@ fn body(
     fill: Hsla,
     rest: Hsla,
     pct: f32,
+    cuts: &[f32],
     knob: Option<SliderThumb>,
 ) -> Div {
+    let cuts = cuts.to_vec();
     div()
         .flex_1()
         .min_w_0()
@@ -913,7 +1100,7 @@ fn body(
                                 .w_full()
                                 .h(px(track))
                                 .rounded_full()
-                                .bg(rest)
+                                .when(cuts.is_empty(), |d| d.bg(rest))
                                 .child(
                                     // GPUI snaps a quad to whole pixels, so a fill in whole steps
                                     // hops a pixel at a time. It is painted to the pixel it ends
@@ -925,20 +1112,38 @@ fn body(
                                             let sf = window.scale_factor();
                                             let end = f32::from(b.size.width) * pct * sf;
                                             let r = Corners::all(b.size.height / 2.);
-                                            let pill = |w: f32, c: Hsla| {
-                                                let at = gpui::size(px(w / sf), b.size.height);
-                                                gpui::fill(Bounds::new(b.origin, at), c)
+                                            let pill = |from: f32, to: f32, c: Hsla| {
+                                                let at = gpui::point(px(from / sf), px(0.));
+                                                let w = px((to - from) / sf);
+                                                let size = gpui::size(w, b.size.height);
+                                                gpui::fill(Bounds::new(b.origin + at, size), c)
                                                     .corner_radii(r)
                                             };
-                                            let part = end - end.floor();
-                                            if part > 0. {
-                                                window.paint_quad(pill(
-                                                    end.ceil(),
-                                                    fill.opacity(part),
-                                                ));
-                                            }
-                                            if end >= 1. {
-                                                window.paint_quad(pill(end.floor(), fill));
+                                            let whole = f32::from(b.size.width) * sf;
+                                            for (from, to) in pieces(
+                                                roomy(&cuts, whole, 12. * sf),
+                                                whole,
+                                                sf.round(),
+                                            ) {
+                                                if !cuts.is_empty() {
+                                                    window.paint_quad(pill(from, to, rest));
+                                                }
+                                                let end = end.min(to);
+                                                let part = end - end.floor();
+                                                if part > 0. && end > from {
+                                                    window.paint_quad(pill(
+                                                        from,
+                                                        end.ceil(),
+                                                        fill.opacity(part),
+                                                    ));
+                                                }
+                                                if end - from >= 1. {
+                                                    window.paint_quad(pill(
+                                                        from,
+                                                        end.floor(),
+                                                        fill,
+                                                    ));
+                                                }
                                             }
                                         },
                                     )
@@ -955,8 +1160,17 @@ fn body(
 
 #[cfg(test)]
 mod tests {
-    use super::{clock, shrink, thumb, zoomed};
+    use super::{clock, pieces, roomy, shrink, thumb, zoomed};
     use gpui::{point, px, size, Bounds, DevicePixels};
+
+    #[test]
+    fn a_seek_bar_is_whole_without_chapters_and_drops_slivers() {
+        assert_eq!(roomy(&[0.25, 0.5], 36., 12.), [0.25, 0.5]);
+        assert_eq!(roomy(&[0.25, 0.5], 35., 12.), [0.; 0]);
+        assert_eq!(pieces(&[], 100.4, 1.), [(0., 100.4)]);
+        assert_eq!(pieces(&[0.25, 0.5], 100., 1.), [(0., 24.), (26., 49.), (51., 100.)]);
+        assert_eq!(pieces(&[0.5, 0.52], 100., 1.), [(0., 49.), (53., 100.)]);
+    }
 
     #[test]
     fn a_zoom_cuts_whole_texels_evenly_and_never_steps_back() {

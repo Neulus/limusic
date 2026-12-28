@@ -484,8 +484,8 @@ fn manual_crossfade_survives_a_second_skip() {
     wait_for("first fade", 5.0, || p.is_crossfading());
     // Skip again while the first fade is still running. That fade must end, and a *new* one must
     // start from whatever is being heard by then.
-    p.load_fading(c.to_str().unwrap(), &HashMap::new(), None, None, false).unwrap();
-    wait_for("first fade settled", 3.0, || !p.is_crossfading());
+    let fading = p.load_fading(c.to_str().unwrap(), &HashMap::new(), None, None, false).unwrap();
+    assert!(fading, "the second skip cut instead of fading");
     wait_for("second fade", 6.0, || p.is_crossfading());
     let mut samples = 0;
     while p.is_crossfading() {
@@ -513,6 +513,31 @@ fn manual_crossfade_survives_a_second_skip() {
 
 /// Two skips before the first one's file is open fade in the *last* track picked: the abandoned
 /// load's `FileLoaded` must not start the overlap.
+#[test]
+fn a_skip_during_the_deck_swap_still_wants_a_fade() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.wav");
+    wav(&a, 30.0, |t| tone(220.0, t));
+    let p = Player::new(dir.path().to_str().unwrap()).unwrap();
+    two_null_decks(&p);
+    p.set_crossfade(Some(3.0));
+    p.load(a.to_str().unwrap(), &HashMap::new(), None, None, false).unwrap();
+    p.play().unwrap();
+    wait_for("a playing", 5.0, || p.mpv().get_property::<f64>("time-pos").unwrap_or(0.0) > 0.2);
+
+    // What `start_crossfade` holds the lock for: the live deck is paused until the end of the swap.
+    std::thread::scope(|s| {
+        let swap = p.decks.pending.lock().unwrap();
+        p.mpv().set_property("pause", true).unwrap();
+        let skip = s.spawn(|| p.wants_manual_fade());
+        std::thread::sleep(Duration::from_millis(50));
+        p.mpv().set_property("pause", false).unwrap();
+        drop(swap);
+        assert!(skip.join().unwrap(), "a skip during the swap took the player for paused");
+    });
+    p.stop().unwrap();
+}
+
 #[test]
 fn manual_crossfade_survives_a_double_skip_before_the_fade_starts() {
     let dir = tempfile::tempdir().unwrap();
@@ -764,6 +789,54 @@ fn crossfade_turned_on_mid_song_reprimes_as_a_preload() {
         count > 0
     });
     assert_eq!(count, 1, "one queue advance");
+    p.stop().unwrap();
+}
+
+/// A queue of one on repeat: the song plays to its end and the other deck takes it from the top at
+/// once, never idle, where a crossfade would play its last seconds under its first ones. The song
+/// after it fades in full again.
+#[test]
+fn a_song_coming_round_again_is_joined_not_faded() {
+    let dir = tempfile::tempdir().unwrap();
+    let song = dir.path().join("song.wav");
+    let next = dir.path().join("next.wav");
+    wav(&song, 4.0, |t| tone(440.0, t));
+    wav(&next, 4.0, |t| tone(880.0, t));
+    let mut p = Player::new(dir.path().to_str().unwrap()).unwrap();
+    let mut events = p.take_events().unwrap();
+    two_null_decks(&p);
+    p.set_crossfade(Some(1.5));
+    p.load(song.to_str().unwrap(), &HashMap::new(), None, None, false).unwrap();
+    p.enqueue_again(song.to_str().unwrap()).unwrap();
+    wait_for("its own preload", 5.0, || p.decks.preloaded.load(Ordering::Acquire));
+    p.play().unwrap();
+
+    // The deck going out, and how much of its file it had left when the other one took over.
+    let left_at_swap = |out: usize| {
+        let mut left = f64::INFINITY;
+        wait_for("the other deck", 8.0, || {
+            if p.decks.active.load(Ordering::Acquire) != out {
+                return true;
+            }
+            if let Ok(pos) = p.decks.mpv(out).unwrap().get_property::<f64>("time-pos") {
+                left = 4.0 - pos;
+            }
+            false
+        });
+        left
+    };
+    // The last position mpv has for a file is a few tenths short of its end.
+    let left = left_at_swap(0);
+    assert!(left < 0.6, "the song faded into itself {left} s early");
+    assert!(!p.is_idle(), "stopped instead of coming round again");
+    p.enqueue(next.to_str().unwrap()).unwrap();
+    let left = left_at_swap(1);
+    assert!((1.0..1.8).contains(&left), "the next song faded {left} s from the end");
+    let mut count = 0;
+    wait_for("both advances", 2.0, || {
+        ended(&mut events, &mut count);
+        count == 2
+    });
     p.stop().unwrap();
 }
 

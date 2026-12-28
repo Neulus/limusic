@@ -18,6 +18,7 @@ mod bell;
 mod cards;
 pub mod carry;
 mod changelog;
+mod chapters;
 mod columns;
 mod comments;
 mod covers;
@@ -36,9 +37,11 @@ mod home;
 mod hotkeys;
 mod hover;
 mod import;
+mod invite;
 mod karaoke;
 mod keys;
 mod library;
+mod linked;
 mod lyrics;
 mod mini;
 pub mod motion;
@@ -48,6 +51,7 @@ mod osd;
 mod output;
 mod palette;
 mod picker;
+mod place;
 mod playlists;
 mod queue;
 mod rating;
@@ -66,6 +70,7 @@ mod sleep;
 mod sort;
 mod stats;
 mod suggest;
+mod takeout;
 mod team;
 mod theater;
 mod toast;
@@ -74,6 +79,7 @@ mod topbar;
 mod tracks;
 mod updates;
 mod video;
+mod wallpaper;
 mod wave;
 mod widgets;
 mod zoom;
@@ -81,9 +87,9 @@ mod zoom;
 use std::sync::Arc;
 
 use gpui::{
-    div, prelude::*, px, relative, AnyView, App, Bounds, Context, Entity, FocusHandle, Global,
+    div, prelude::*, px, relative, AnyView, App, Context, Entity, FocusHandle, Global,
     KeyDownEvent, MouseButton, MouseDownEvent, NavigationDirection, SharedString, StyleRefinement,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    Subscription, TitlebarOptions, Window, WindowHandle, WindowOptions,
 };
 use gpui_component::{ActiveTheme as _, Root, TitleBar};
 use limusic_core::rt;
@@ -110,16 +116,36 @@ use widgets::*;
 
 /// The room the player bar's card takes at the window's foot: the card, its margin below it and
 /// a little air above it. It floats over the page, so every scrolling page and view leaves this
-/// much under its last row (D72).
-const BAR_H: f32 = bar::CARD_H + bar::CARD_TOP + bar::CARD_SIDE;
-
-/// [`BAR_H`] while the card is up (something is loaded), else nothing: for what floats at the
-/// page's foot itself (the selection bar, Home's way up), which sits above the card.
-pub(super) fn foot(cx: &App) -> f32 {
-    if cx.global::<Ui>().playback.read(cx).now.is_some() {
-        BAR_H
+/// much under its last row (D72). Docked, the page ends above the bar and keeps a little air.
+pub(super) fn bar_h() -> f32 {
+    if bar::docked() {
+        bar::CARD_SIDE
     } else {
+        bar::CARD_H + bar::CARD_TOP + bar::CARD_SIDE
+    }
+}
+
+/// [`bar_h`] while the card is up (something is loaded), else nothing: for what floats at the
+/// page's foot itself (the selection bar, Home's way up), which sits above the card. Docked, the
+/// page's foot is already above the bar.
+pub(super) fn foot(cx: &App) -> f32 {
+    if bar::docked() {
         0.
+    } else {
+        window_foot(cx)
+    }
+}
+
+/// [`foot`] for what is placed against the window instead of the page (toasts, the update banner):
+/// there the docked bar counts too.
+pub(super) fn window_foot(cx: &App) -> f32 {
+    if cx.global::<Ui>().playback.read(cx).now.is_none() {
+        return 0.;
+    }
+    if bar::docked() {
+        bar::CARD_H
+    } else {
+        bar_h()
     }
 }
 /// The side panels' width (`w-80`).
@@ -150,6 +176,7 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
     });
     library.update(cx, |l, cx| l.load(&state, cx));
 
+    wallpaper::init(&state, cx);
     crate::theme::apply_saved(&state.db, cx);
     let nav = nav::new_nav(cx);
     let panels = cx.new(|_| Panels::load(&state.db));
@@ -158,6 +185,7 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
     cx.set_global(Ui {
         state: state.clone(),
         playback: playback.clone(),
+        queue: queue.clone(),
         library: library.clone(),
         nav,
         panels,
@@ -168,9 +196,11 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
     let account = account::init(cx);
     together::init(cx);
     devices::init(cx);
+    linked::init(cx);
     sleep::init(cx);
     output::init(&state, cx);
     episode::init(&state, cx);
+    chapters::init(&playback, cx);
     equalizer::init(cx);
     karaoke::init(&state, cx);
     topbar::init(&state, cx);
@@ -180,10 +210,10 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
     shortcuts::init(&state, cx);
     folders::init(&state, cx);
     hotkeys::init(&state, cx);
+    keys::load(&state, cx);
     zoom::init(cx);
     fork::menubar::retitle(cx); // Fork
 
-    let bounds = Bounds::centered(None, zoom::first_size(cx), cx);
     let models = Models {
         playback: playback.clone(),
         queue: queue.clone(),
@@ -192,20 +222,13 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
     };
     let (st, pb, q) = (state.clone(), playback.clone(), queue.clone());
     let video: First = Box::new(move |window, cx| video::init(&st, &pb, &q, window, cx));
-    let bounds = WindowBounds::Windowed(bounds);
     let hidden = start_hidden(&state);
     if hidden {
         // As if ✕ had closed it into the tray: the first `show_main` makes it, there.
-        cx.set_global(Main {
-            window: None,
-            models,
-            tray: Some(bounds),
-            first: Some(video),
-            _shell: None,
-        });
+        cx.set_global(Main { window: None, models, tray: true, first: Some(video), _shell: None });
         wait_for_tray(cx);
     } else {
-        let window = main_window(models, bounds, video, cx).expect("could not open the window");
+        let window = main_window(models, video, cx).expect("could not open the window");
         // In every log, for a report that says the app is slow to open.
         let _ = window.update(cx, |_, window, _| {
             window.on_next_frame(|_, _| {
@@ -233,7 +256,8 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
     })
     .detach();
     let st = state.clone();
-    cx.on_app_quit(move |_| {
+    cx.on_app_quit(move |cx| {
+        place::keep_main(cx);
         st.flush_position();
         limusic_core::fork::shutdown(); // Fork
         async {}
@@ -277,7 +301,7 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
                     // machine says so too.
                     match (name.as_str(), v["message"].as_str()) {
                         ("playback-error" | "cover-error", Some(m)) => toast::error(cx, m),
-                        ("playback-notice", Some(m)) => toast::info(cx, m.to_owned()),
+                        ("playback-notice", Some(m)) => toast::notice(cx, m),
                         _ => {}
                     }
                     // Someone signed in, out or switched: the library, the likes and every page are
@@ -305,6 +329,7 @@ pub fn open(state: Arc<AppState>, mut rx: UnboundedReceiver<Msg>, cx: &mut App) 
                     settings::scrobbling_event(&name, &v, cx);
                     together::on_event(&name, &v, cx);
                     devices::on_event(&name, &v, cx);
+                    linked::on_event(&name, &v, cx);
                     sleep::on_event(&name, &v, cx);
                     fork::on_event(&name, &v, cx); // Fork: AI translation, lyrics timing
                     output::on_event(&name, cx);
@@ -367,7 +392,7 @@ fn wait_for_tray(cx: &mut App) {
         tracing::warn!("tray: no icon 10 s after a hidden start; showing the window");
         // Unless it came back meanwhile (a second launch, the Dock): no need to pull it forward.
         cx.update(|cx| {
-            if cx.global::<Main>().tray.is_some() {
+            if cx.global::<Main>().tray {
                 show_main(cx)
             }
         });
@@ -392,13 +417,14 @@ pub(super) type BoxFuture = std::pin::Pin<Box<dyn std::future::Future<Output = (
 /// the page the app was on, since where it is lives in the `Nav` global.
 fn main_window(
     models: Models,
-    bounds: WindowBounds,
     init: impl FnOnce(&mut Window, &mut App),
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Root>> {
     let system = system_frame(&nav::state(cx).db);
+    let (bounds, display_id) = place::opening(cx);
     let options = WindowOptions {
         window_bounds: Some(bounds),
+        display_id,
         titlebar: Some(TitlebarOptions {
             title: Some(crate::APP_NAME.into()),
             // Windows draws its own caption only when this is off (Use system title bar).
@@ -447,11 +473,15 @@ fn main_window(
         window.focus(&focus, cx);
         cx.new(|cx| Root::new(shell, window, cx))
     })?;
+    // GPUI asks for a maximized window before it is on screen, which X11 passes over.
+    if cx.compositor_name() == "X11" && matches!(bounds, gpui::WindowBounds::Maximized(_)) {
+        let _ = window.update(cx, |_, window, _| window.zoom_window());
+    }
     if let Some(shell) = made {
         let keys = keys::init(shell.downgrade(), cx);
         let shell = Some((shell, keys));
         let main =
-            Main { window: Some(window), models: keep, tray: None, first: None, _shell: shell };
+            Main { window: Some(window), models: keep, tray: false, first: None, _shell: shell };
         cx.set_global(main);
         // A device's share question that came while there was no window to ask in.
         devices::reask(cx);
@@ -478,15 +508,11 @@ pub(crate) fn close_main(window: &mut Window, cx: &mut App) {
 
 /// Close the main window and keep where it was, for [`show_main`] to open it again there.
 fn stash_main(window: &mut Window, cx: &mut App) {
-    // A fullscreen window comes back as a window: theater mode, its reason, is gone.
-    let at = match window.window_bounds() {
-        WindowBounds::Fullscreen(b) => WindowBounds::Windowed(b),
-        b => b,
-    };
+    place::keep(window, cx);
     theater::set_open(false, window, cx);
     let main = cx.global_mut::<Main>();
     main.window = None;
-    main.tray = Some(at);
+    main.tray = true;
     main._shell = None;
     window.remove_window();
 }
@@ -537,7 +563,9 @@ pub(crate) fn show_main(cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
         return;
     }
-    let Some(at) = main.tray else { return mini::back(cx) };
+    if !main.tray {
+        return mini::back(cx);
+    }
     let models = main.models.clone();
     let opening = main.first.is_some();
     // Taken only once the window is being built, so a window that fails to open leaves it for
@@ -547,7 +575,7 @@ pub(crate) fn show_main(cx: &mut App) {
             first(window, cx)
         }
     };
-    match main_window(models, at, init, cx) {
+    match main_window(models, init, cx) {
         Ok(window) => {
             let _ = window.update(cx, |_, window, _| window.activate_window());
             cx.activate(true);
@@ -582,8 +610,8 @@ fn open_link_args(args: Vec<String>, cx: &mut App) {
 pub(crate) struct Main {
     pub(crate) window: Option<WindowHandle<Root>>,
     models: Models,
-    /// Where the window was when ✕ closed it into the tray, while it is there.
-    tray: Option<WindowBounds>,
+    /// ✕ closed the window into the tray, and it is still there.
+    tray: bool,
     /// The first window's setup, while the app started in the tray has not opened one yet.
     first: Option<First>,
     _shell: Option<(Entity<Shell>, Subscription)>,
@@ -635,7 +663,7 @@ pub(super) fn open_backup_settings(cx: &mut App) {
         if let Some(w) = cx.active_window() {
             let _ = w.update(cx, |_, window, cx| {
                 let land = Some("settings.data.auto_backup".into());
-                open_settings_on(settings::Tab::Data, land, window, cx)
+                open_settings_on(settings::Tab::Data, land, window, cx);
             });
         }
     });
@@ -643,12 +671,19 @@ pub(super) fn open_backup_settings(cx: &mut App) {
 
 /// Settings on one of its tabs (the titlebar's Discord and Last.fm menus).
 fn open_settings_at(tab: settings::Tab, window: &mut Window, cx: &mut App) {
-    open_settings_on(tab, None, window, cx)
+    open_settings_on(tab, None, window, cx);
 }
 
 /// Settings on Playback, scrolled to karaoke and lit (`openKaraokeSettings`).
 pub(super) fn open_karaoke_settings(window: &mut Window, cx: &mut App) {
-    open_settings_on(settings::Tab::Playback, Some(settings::KARAOKE.into()), window, cx)
+    open_settings_on(settings::Tab::Playback, Some(settings::KARAOKE.into()), window, cx);
+}
+
+/// Settings on Scrobbling with `song`'s own edit open: its menu's Edit scrobble (#404).
+pub(super) fn open_scrobble_edit(song: innertube::SongItem, window: &mut Window, cx: &mut App) {
+    if let Some(s) = open_settings_on(settings::Tab::Scrobbling, None, window, cx) {
+        s.update(cx, |s, cx| s.edit_scrobble(song, window, cx));
+    }
 }
 
 /// Settings on `tab`, scrolled to the row whose title key is `land`, as a search hit lands.
@@ -657,11 +692,9 @@ fn open_settings_on(
     land: Option<SharedString>,
     window: &mut Window,
     cx: &mut App,
-) {
-    let shell = cx.try_global::<Main>().and_then(|m| m._shell.as_ref()).map(|(s, _)| s.clone());
-    if let Some(shell) = shell {
-        shell.update(cx, |s, cx| s.open_settings(tab, land, window, cx));
-    }
+) -> Option<Entity<settings::Settings>> {
+    let shell = cx.try_global::<Main>().and_then(|m| m._shell.as_ref()).map(|(s, _)| s.clone())?;
+    Some(shell.update(cx, |s, cx| s.open_settings(tab, land, window, cx)))
 }
 
 /// The engine's state as the window sees it, kept current by the event pump in [`open`].
@@ -782,6 +815,7 @@ impl Default for Panels {
 impl Panels {
     /// The player view's switches, as Settings left them.
     fn load(db: &limusic_core::db::Db) -> Self {
+        bar::dock(db.get_setting(bar::DOCKED_KEY).as_deref() == Some("1"));
         Panels {
             classic: db.get_setting(now::CLASSIC_KEY).as_deref() == Some("1"),
             untabbed: db.get_setting(now::TABBED_KEY).as_deref() == Some("0"),
@@ -897,6 +931,8 @@ impl Panels {
 }
 
 pub struct Shell {
+    /// Keeps the window's place once it stops moving ([`place::keep`]).
+    moved: gpui::Task<()>,
     state: Arc<AppState>,
     models: Models,
     nav: Entity<Nav>,
@@ -958,6 +994,16 @@ pub struct Shell {
     art_for: Option<(String, Option<String>)>,
     /// Held, not detached: a rebuild replaces this Shell in place and drops the old ones.
     _subs: Vec<Subscription>,
+}
+
+/// Files dropped anywhere in the window: a Limusic backup opens its restore, another scrobbler's
+/// export Settings on it; the Spotify export, one of its files or a CSV opens the import
+/// (`handleImportDrop`). A view that takes files of its own passes on the rest: GPUI ends the drag at
+/// the first view that listens, even one that refuses it.
+fn files_dropped(paths: &gpui::ExternalPaths, window: &mut Window, cx: &mut App) {
+    if !backup::dropped(paths, window, cx) {
+        settings::scrobble_dropped(paths, window, cx, import::dropped)
+    }
 }
 
 impl Shell {
@@ -1091,9 +1137,14 @@ impl Shell {
         }));
         // Moved to another screen: the zoom it draws at is the largest that screen fits, up to the
         // one chosen (nothing while that stays the same).
-        subs.push(
-            cx.observe_window_bounds(window, |_, window, cx| zoom::follow_screen(window, cx)),
-        );
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            zoom::follow_screen(window, cx);
+            // Once it rests: a drag reports every step.
+            this.moved = cx.spawn_in(window, async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let _ = cx.update(|window, cx| place::keep(window, cx));
+            });
+        }));
         // Going anywhere closes theater: a fullscreen view over the page would only hide it.
         subs.push(cx.observe_in(&nav, window, |this, _, window, cx| {
             if this.panels.read(cx).theater {
@@ -1162,6 +1213,7 @@ impl Shell {
             cx.notify();
         }));
         let mut shell = Shell {
+            moved: gpui::Task::ready(()),
             state,
             models,
             nav,
@@ -1233,6 +1285,24 @@ impl Shell {
             // Not inside this draw: the theme repaints every view.
             let state = self.state.clone();
             cx.defer(move |cx| crate::theme::apply_saved(&state.db, cx));
+        }
+    }
+
+    /// Escape on a page in select mode leaves it. Whether it did.
+    fn stop_selecting(&mut self, cx: &mut Context<Self>) -> bool {
+        fn leave<P: select::Picking>(page: &Entity<P>, cx: &mut App) -> bool {
+            page.update(cx, |p, cx| {
+                let up = p.bar_up();
+                if up {
+                    p.set_selecting(false, cx);
+                }
+                up
+            })
+        }
+        match (&self.nav.read(cx).page, &self.detail) {
+            (Page::Search, _) => leave(&self.search, cx),
+            (Page::Album(_) | Page::Playlist(_), Some(d)) => leave(d, cx),
+            _ => false,
         }
     }
 
@@ -1311,7 +1381,7 @@ impl Shell {
             Page::Review => match &self.review {
                 Some(p) => p.update(cx, |p, cx| p.shown(cx)),
                 None => {
-                    let (st, panels) = (self.state.clone(), self.panels.clone());
+                    let st = self.state.clone();
                     let models = Models {
                         playback: self.models.playback.clone(),
                         queue: self.models.queue.clone(),
@@ -1319,7 +1389,7 @@ impl Shell {
                         library: self.models.library.clone(),
                     };
                     self.review =
-                        Some(cx.new(|cx| review::ReviewPage::new(st, &models, panels, window, cx)));
+                        Some(cx.new(|cx| review::ReviewPage::new(st, &models, window, cx)));
                 }
             },
             Page::Team => match &self.team {
@@ -1349,7 +1419,7 @@ impl Shell {
         land: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Entity<settings::Settings> {
         let (shell, win) = (cx.entity().downgrade(), window.window_handle());
         let redraw = move |cx: &mut App| {
             let shell = shell.clone();
@@ -1360,7 +1430,7 @@ impl Shell {
                 });
             });
         };
-        settings::open(self.state.clone(), redraw, tab, land, window, cx);
+        settings::open(self.state.clone(), redraw, tab, land, window, cx)
     }
 
     /// Make every view again, for a new language: strings stored when a view was made (input
@@ -1439,21 +1509,17 @@ impl Shell {
 
     /// The window's root: its focus, keys and the mouse's back and forward buttons.
     fn root(&self, bg: gpui::Hsla, fg: gpui::Hsla, cx: &mut Context<Self>) -> gpui::Div {
+        // The kit's root under this one paints the page's colour already, over the whole window.
+        let own = gpui::Background::from(bg) != cx.theme().tokens.background.into();
         div()
             .size_full()
             .relative()
             .flex()
             .flex_col()
-            .bg(bg)
+            .when(own, |d| d.bg(bg))
             .text_color(fg)
             .track_focus(&self.focus)
-            // A Limusic backup dropped anywhere opens its restore; the Spotify export, one of its
-            // files or a CSV opens the import (`handleImportDrop`).
-            .on_drop(|paths: &gpui::ExternalPaths, window, cx| {
-                if !backup::dropped(paths, window, cx) {
-                    import::dropped(paths, window, cx)
-                }
-            })
+            .on_drop(files_dropped)
             // The editor's F/J, armed by the interceptor: tapped here, where `is_held` is known.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if let Some(e) = this.editor.clone() {
@@ -1492,7 +1558,7 @@ impl Shell {
                         }
                         stepped
                     });
-                    if stepped {
+                    if stepped || this.stop_selecting(cx) {
                         cx.stop_propagation();
                     }
                 } else if (key == "left" && alt && nav::back(cx))
@@ -1642,16 +1708,23 @@ impl Render for Shell {
         let rise = if still { 0. } else { 8. * (1. - arrive) };
         let np = motion::follow("np", player, motion::slow(cx), enter.clone(), false, window, cx);
         // Untabbed, open side panels take their width off the view from `lg` up.
+        // Material You's panels have round corners: there it runs on under the first one's, or the
+        // page's plain colour shows in them (#1001).
         let np_inset = now::inset(self.panels.read(cx), window);
-        let np_view = (np > 0.)
-            .then(|| now::view(&self.now, &self.np_column, &self.room, &self.panels, window, cx));
+        let np_under = if material { np_inset.min(SHEET_R) } else { 0. };
+        let np_view = (np > 0.).then(|| {
+            now::view(&self.now, &self.np_column, &self.room, &self.panels, np_under, window, cx)
+        });
         self.video(np, false, window, cx);
-        // An album's or playlist's selection bar and its way back to the playing row, above the hover
-        // layer like Home's way up.
+        // The selection bar of an album, a playlist or the search, and a list's way back to its
+        // playing row, above the hover layer like Home's way up.
         let (select_bar, now_pill) = match (&page, &self.detail) {
             (Page::Album(_) | Page::Playlist(_), Some(d)) => {
                 let d = d.read(cx);
-                (Some(d.select_bar.clone()), Some(d.now_pill.clone()))
+                (Some(AnyView::from(d.select_bar.clone())), Some(d.now_pill.clone()))
+            }
+            (Page::Search, _) => {
+                (Some(AnyView::from(self.search.read(cx).select_bar.clone())), None)
             }
             _ => (None, None),
         };
@@ -1848,7 +1921,7 @@ impl Render for Shell {
             .when(np < 1. && self.editor.is_some() && matches!(page, Page::Editor(_)), |d| {
                 d.child(div().absolute().size_0().child(AnyView::from(self.playhead.clone())))
             })
-            .when_some(select_bar.filter(|_| np < 1.), |d, bar| d.child(AnyView::from(bar)))
+            .when_some(select_bar.filter(|_| np < 1.), |d, bar| d.child(bar))
             .when_some(now_pill.filter(|_| np < 1.), |d, pill| d.child(AnyView::from(pill)))
             .when_some(dock.filter(|_| np < 1.), |d, dock| d.child(AnyView::from(dock)))
             .when(np > 0., |d| {
@@ -1856,7 +1929,7 @@ impl Render for Shell {
                     div()
                         .absolute()
                         .left_0()
-                        .right(px(np_inset))
+                        .right(px(np_inset - np_under))
                         .h_full()
                         .top(relative(if still { 0. } else { 1. - np }))
                         .opacity(np)
@@ -1920,14 +1993,19 @@ impl Render for Shell {
                     )
                     .child(main),
             )
-            // Over everything the window draws, the hover layer and the panels included.
+            // Over everything the window draws, the hover layer and the panels included; docked,
+            // the window's last row.
             .when(playing, |d| {
                 d.child(
                     div()
-                        .absolute()
-                        .left(px(card_x))
-                        .bottom(px(bar::CARD_SIDE))
-                        .w(px(card_w))
+                        .map(|d| match bar::docked() {
+                            true => d.w_full().flex_none(),
+                            false => d
+                                .absolute()
+                                .left(px(card_x))
+                                .bottom(px(bar::CARD_SIDE))
+                                .w(px(card_w)),
+                        })
                         .h(px(bar::CARD_H))
                         .opacity(bar_in)
                         .child(AnyView::from(self.bar.clone()).cached(

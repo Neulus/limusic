@@ -73,7 +73,16 @@ impl Wave {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&playback, |_, _, cx| cx.notify()).detach();
-        crate::model::on_tick(&playback, cx, |_, cx| cx.notify()).detach();
+        crate::model::on_tick(&playback, cx, |this, cx| {
+            // The tick draws a frame for the times beside it, so the wave moves in that one. One
+            // stepped and not drawn yet has a frame coming.
+            if !this.ticking {
+                cx.notify();
+            } else if this.drawn {
+                this.run(cx);
+            }
+        })
+        .detach();
         cx.observe(&seek, |this, _, cx| {
             if this.held {
                 cx.notify()
@@ -113,16 +122,29 @@ impl Wave {
         self.playback.read(cx).playing && !motion::still(cx)
     }
 
-    fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn steer(&mut self, cx: &mut Context<Self>) {
         if self.ticking || !(self.waves(cx) || self.amp > 0.) {
             return;
         }
         self.ticking = true;
         self.last = Instant::now();
-        self.clock = Some(cx.spawn_in(window, async move |this, cx| loop {
-            let Ok(Some(wait)) = this.update(cx, |this, cx| this.step(cx)) else { break };
-            cx.background_executor().timer(wait).await;
-        }));
+        let me = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = me.update(cx, |this, cx| this.run(cx));
+        });
+    }
+
+    /// Steps now, and runs the clock on from here.
+    fn run(&mut self, cx: &mut Context<Self>) {
+        self.clock = self.step(cx).map(|mut wait| {
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(wait).await;
+                match this.update(cx, |this, cx| this.step(cx)) {
+                    Ok(Some(next)) => wait = next,
+                    _ => break,
+                }
+            })
+        });
     }
 
     /// One frame of the clock: the swell and the travel. How long until the next, or none when
@@ -141,6 +163,7 @@ impl Wave {
             self.phase = (self.phase + dt / PERIOD * TAU) % TAU;
         }
         cx.notify();
+        self.playback.update(cx, |_, cx| cx.emit(crate::model::Beat));
         if target == 0. && self.amp == 0. {
             self.ticking = false;
             return None;
@@ -161,7 +184,7 @@ fn swell(amp: f32, target: f32, dt: f32) -> f32 {
 impl Render for Wave {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = true;
-        self.steer(window, cx);
+        self.steer(cx);
         let pb = self.playback.read(cx);
         let can_seek = pb.duration > 0. && !pb.live;
         // Held, the thumb is where it is dragged; else where the song is, run on between mpv's
@@ -206,6 +229,7 @@ impl Render for Wave {
         // `scaleY(1.12)` under the pointer, `scaleX(1.35) scaleY(1.18)` held.
         let (sx, sy) = (1. + 0.35 * press, 1. + 0.12 * hover.max(press) + 0.06 * press);
         let (look, amp, phase) = (self.look, self.amp, self.phase);
+        let cuts = super::chapters::cuts(cx);
         let x0 = (look.stroke / 2.).ceil();
         div()
             .id(id)
@@ -229,7 +253,18 @@ impl Render for Wave {
                                 canvas(
                                     |_, _, _| {},
                                     move |b, _, window, _| {
-                                        paint(b, p, amp, phase, (sx, sy), &look, fill, rest, window)
+                                        paint(
+                                            b,
+                                            p,
+                                            &cuts,
+                                            amp,
+                                            phase,
+                                            (sx, sy),
+                                            &look,
+                                            fill,
+                                            rest,
+                                            window,
+                                        )
                                     },
                                 )
                                 .absolute()
@@ -247,6 +282,7 @@ impl Render for Wave {
 fn paint(
     b: Bounds<Pixels>,
     p: f32,
+    cuts: &[f32],
     amp: f32,
     phase: f32,
     (sx, sy): (f32, f32),
@@ -261,43 +297,52 @@ fn paint(
     let gap = look.stroke + look.thumb_w / 2. + 2.;
     let at = |x: f32, y: f32| point(px(x), px(y));
 
-    let (ux1, ux2) = (thumb_x + gap, left + w);
-    if ux2 > ux1 + 0.5 {
-        let mut line = PathBuilder::fill();
-        capsule(&mut line, at(ux1, cy), at(ux2, cy), r);
-        if let Ok(line) = line.build() {
-            window.paint_path(line, rest);
-        }
+    // A chapter's gap is 2px clear between the round ends.
+    let cuts = super::widgets::roomy(cuts, w, 16.);
+    let runs = |from, to| runs(from, to, cuts.iter().map(|c| left + c * w), r + 1.);
+
+    let mut line = PathBuilder::fill();
+    let ahead = runs(thumb_x + gap, left + w);
+    for (a, b) in &ahead {
+        capsule(&mut line, at(*a, cy), at(*b, cy), r);
+    }
+    if let (Ok(line), false) = (line.build(), ahead.is_empty()) {
+        window.paint_path(line, rest);
     }
 
     let mut solid = PathBuilder::fill();
     let x1 = thumb_x - gap;
-    if x1 > left + 0.5 {
+    let played = runs(left, x1);
+    if !played.is_empty() {
         // Smoothstep, so the swell eases at both ends.
         let peak = look.amp * amp * amp * (3. - 2. * amp);
         let len = x1 - left;
         let taper = (len * 0.4).min(10.);
-        let mut wave = PathBuilder::stroke(px(look.stroke));
-        wave.move_to(at(left, cy));
-        let mut x = left + 2.;
-        while x < x1 {
+        let y = |x: f32| {
             let edge = (x - left).min(x1 - x);
             let env = if taper > 0. && edge < taper {
                 0.5 * (1. - (PI * edge / taper).cos())
             } else {
                 1.
             };
-            let y = cy + env * peak * (((x - left) / look.wavelength) * TAU - phase).sin();
-            wave.line_to(at(x, y));
-            x += 2.;
+            cy + env * peak * (((x - left) / look.wavelength) * TAU - phase).sin()
+        };
+        let mut wave = PathBuilder::stroke(px(look.stroke));
+        for (a, b) in played {
+            wave.move_to(at(a, y(a)));
+            let mut x = a + 2.;
+            while x < b {
+                wave.line_to(at(x, y(x)));
+                x += 2.;
+            }
+            wave.line_to(at(b, y(b)));
+            // Round ends: the stroke's own are square.
+            capsule(&mut solid, at(a, y(a)), at(a, y(a)), r);
+            capsule(&mut solid, at(b, y(b)), at(b, y(b)), r);
         }
-        wave.line_to(at(x1, cy));
         if let Ok(wave) = wave.build() {
             window.paint_path(wave, fill);
         }
-        // Round ends: the stroke's own are square.
-        capsule(&mut solid, at(left, cy), at(left, cy), r);
-        capsule(&mut solid, at(x1, cy), at(x1, cy), r);
     }
     let (half_w, half_h) = (look.thumb_w * sx / 2., look.thumb_h * sy / 2.);
     capsule(
@@ -309,6 +354,19 @@ fn paint(
     if let Ok(solid) = solid.build() {
         window.paint_path(solid, fill);
     }
+}
+
+/// What is left of the line from `from` to `to` once `half` is taken off either side of each cut.
+fn runs(from: f32, to: f32, cuts: impl Iterator<Item = f32>, half: f32) -> Vec<(f32, f32)> {
+    let mut out = Vec::new();
+    let mut a = from;
+    for cut in cuts.filter(|c| *c + half > from && *c - half < to) {
+        out.push((a, cut - half));
+        a = cut + half;
+    }
+    out.push((a, to));
+    out.retain(|(a, b)| b - a > 0.5);
+    out
 }
 
 /// A pill of radius `r` round the segment from `a` to `b` (a dot when they meet), as a polygon:
@@ -330,6 +388,17 @@ fn capsule(path: &mut PathBuilder, a: Point<Pixels>, b: Point<Pixels>, r: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_cut_only_where_a_chapter_starts_on_it() {
+        let runs = |from, to, cuts: &[f32]| runs(from, to, cuts.iter().copied(), 3.);
+        assert_eq!(runs(0., 100., &[]), [(0., 100.)]);
+        assert_eq!(runs(0., 100., &[40., 150.]), [(0., 37.), (43., 100.)]);
+        // One under the thumb's gap only trims the end, and two side by side leave nothing between.
+        assert_eq!(runs(50., 100., &[20., 51.]), [(54., 100.)]);
+        assert_eq!(runs(0., 100., &[40., 44.]), [(0., 37.), (47., 100.)]);
+        assert_eq!(runs(60., 50., &[]), []);
+    }
 
     #[test]
     fn swell_rises_rests_and_falls() {

@@ -57,6 +57,8 @@ pub(super) struct Status {
     listenbrainz: Option<String>,
     /// ListenBrainz is refusing them.
     listenbrainz_problem: bool,
+    /// A private session is on (D202).
+    private: bool,
     lit: Lit,
     /// The status menu open, by its id.
     open: Option<&'static str>,
@@ -118,6 +120,7 @@ pub(super) fn init(state: &Arc<AppState>, cx: &mut App) {
         lastfm: user(&limusic_core::lastfm::status(state)),
         listenbrainz: user(&limusic_core::listenbrainz::status(state)),
         listenbrainz_problem: false,
+        private: state.db.private_session(),
         lit: Lit::default(),
         open: None,
     });
@@ -186,6 +189,20 @@ fn switch_discord(on: bool, cx: &mut App) {
     st.set_discord_enabled(on);
     discord_switched(on, cx);
     toast::success(cx, t(if on { "integrations.discord_on" } else { "integrations.discord_off" }));
+}
+
+/// Whether a private session is on.
+pub(in crate::ui) fn private(cx: &App) -> bool {
+    cx.global::<Status>().private
+}
+
+/// Private session on or off, from Settings, the account menu or its mark up here.
+pub(in crate::ui) fn switch_private(on: bool, cx: &mut App) {
+    let st = nav::state(cx);
+    st.set_private(on);
+    let live = st.discord_connected();
+    cx.update_global::<Status, _>(|s, _| (s.private, s.discord_live) = (on, live));
+    toast::success(cx, t(if on { "private.started" } else { "private.ended" }));
 }
 
 /// The Discord switch flipped, in Settings or here.
@@ -299,7 +316,7 @@ fn place(room: (f32, f32), window_w: f32) -> Option<(f32, f32)> {
 const PANEL_MIN: f32 = 400.;
 
 /// A key as a keycap: a raised edge at the bottom, the label centred on it.
-fn keycap(label: &str, fg: Hsla, muted: Hsla) -> gpui::Div {
+pub(super) fn keycap(label: &str, fg: Hsla, muted: Hsla) -> gpui::Div {
     div()
         .h(px(18.))
         .min_w(px(18.))
@@ -455,8 +472,8 @@ impl Render for TopSearch {
             .into_any_element()
         } else {
             // Ctrl+K (Cmd+K): the palette, which searches from anywhere.
-            let keys: &[&str] =
-                if cfg!(target_os = "macos") { &["⌘", "K"] } else { &["Ctrl", "K"] };
+            let keys = super::keys::current("secondary-k", cx).map(|k| super::keys::caps(&k));
+            let keys = keys.unwrap_or_default();
             motion::hovered("title-palette-key", move |h, _, _| {
                 let el = div()
                     .id("title-palette-key")
@@ -677,6 +694,7 @@ fn head(glyph: &'static str, name: &'static str, line: String, live: Hsla, cx: &
 fn discord_line(cx: &App) -> String {
     let s = cx.global::<Status>();
     t(match (s.discord_on, s.discord_live) {
+        (true, _) if s.private => "private.discord",
         (false, _) => "integrations.discord_off",
         (true, true) => "integrations.discord_live",
         (true, false) => "integrations.discord_waiting",
@@ -685,7 +703,7 @@ fn discord_line(cx: &App) -> String {
 
 fn discord_colour(cx: &App) -> Hsla {
     let s = cx.global::<Status>();
-    match (s.discord_on, s.discord_live) {
+    match (s.discord_on && !s.private, s.discord_live) {
         (false, _) => cx.theme().muted_foreground,
         (true, true) => cx.theme().green,
         (true, false) => cx.theme().warning,
@@ -1028,7 +1046,10 @@ impl Shell {
         let controls = if own_buttons && !framed { CONTROLS } else { 0. };
         let bar = cx.global::<Bar>();
         let account_w = search.read(cx).account_w.get();
-        let space = f32::from(window.viewport_size().width) - LEAD - controls - account_w - MIDDLE;
+        let private = private(cx);
+        let mark = if private { 32. } else { 0. };
+        let space =
+            f32::from(window.viewport_size().width) - LEAD - controls - account_w - MIDDLE - mark;
         // The account's own width is out of the sum already.
         let width = |i: Item| if i == Item::Account { 0. } else { i.width() };
         let [left, right] = bar.fit(space, |i| shows(i, cx), width);
@@ -1088,6 +1109,20 @@ impl Shell {
                             )
                         }),
                 )
+                // Not one of the bar's own buttons: as long as it is on, it says so.
+                .when(private, |d| {
+                    let label = t("private.mark");
+                    let end = |_: &mut Window, cx: &mut App| switch_private(false, cx);
+                    d.child(plain(
+                        "title-private",
+                        "IncognitoIcon",
+                        16.,
+                        label,
+                        Ink::Lit,
+                        true,
+                        end,
+                    ))
+                })
                 .children(right),
         )
     }

@@ -8,7 +8,9 @@ use gpui::{
 use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, Theme, WindowExt as _};
 
-use crate::i18n::t;
+use limusic_core::orchestrator::NOT_OFFERED;
+
+use crate::i18n::{engine, t, tf};
 
 /// The air between the toast and the player bar's card, or the window's foot when nothing plays.
 const AIR: f32 = 12.;
@@ -21,7 +23,32 @@ enum Kind {
 }
 
 pub fn error(cx: &mut App, msg: impl AsRef<str>) {
-    show(cx, Kind::Error, friendly(msg.as_ref(), &t("errors.unreachable")).into());
+    show(cx, Kind::Error, words(msg.as_ref()).into());
+}
+
+/// `raw` in the listener's language where we know it: a dead connection, or audio servers that stay
+/// silent while the rest of YouTube answers (the engine's `ResolveError::StreamsUnreachable`).
+pub(super) fn words(raw: &str) -> String {
+    if raw.contains("audio servers did not answer") {
+        return t("errors.streams_unreachable");
+    }
+    if raw.contains(NOT_OFFERED) {
+        return t("errors.not_offered");
+    }
+    let said = engine(raw);
+    friendly(said.as_deref().unwrap_or(raw), &t("errors.unreachable"))
+}
+
+/// What the engine says happened by itself: a song it skipped, a hint about a room.
+pub fn notice(cx: &mut App, msg: &str) {
+    info(cx, notice_words(msg));
+}
+
+fn notice_words(msg: &str) -> String {
+    match msg.strip_prefix(&format!("Skipped ({NOT_OFFERED}): ")) {
+        Some(title) => tf("errors.not_offered_skip", &[("title", title)]),
+        None => engine(msg).unwrap_or_else(|| msg.to_owned()),
+    }
 }
 
 pub fn success(cx: &mut App, msg: impl Into<SharedString>) {
@@ -102,7 +129,7 @@ fn show_with(cx: &mut App, kind: Kind, msg: SharedString, link: Option<(String, 
         // out to bother anyone.
         // Over the update banner while it is up, as the web stacks them.
         Theme::global_mut(cx).notification.margins.bottom =
-            px(super::foot(cx) + super::updates::lift(cx) + AIR);
+            px(super::window_foot(cx) + super::updates::lift(cx) + AIR);
         // The main window's: the mini player's has no kit root to show them, nor any place to.
         if let Some(w) = cx.try_global::<super::Main>().and_then(|m| m.window) {
             let note = note(kind, msg, cx).when_some(link, |n, (label, url)| {
@@ -232,7 +259,9 @@ fn net_at(raw: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::friendly;
+    use super::{friendly, is_unreachable, notice_words, words, NOT_OFFERED};
+    use crate::i18n::{t, tf};
+    use limusic_core::orchestrator::ResolveError;
 
     const OFF: &str = "Offline.";
 
@@ -250,5 +279,30 @@ mod tests {
             "Couldn't sort this playlist: Offline."
         );
         assert_eq!(friendly("Sign in first to use this.", OFF), "Sign in first to use this.");
+    }
+
+    /// The engine's outages are told in the listener's words, and not as each other: with only the
+    /// audio servers out of reach, "can't reach YouTube Music" is untrue on a page that just loaded.
+    #[test]
+    fn the_engines_outages_are_recognised() {
+        let says = |e: ResolveError| words(&e.to_string());
+        let id = || "dQw4w9WgXcQ".to_owned();
+        assert_eq!(says(ResolveError::Unreachable(id())), t("errors.unreachable"));
+        for e in [ResolveError::StreamsUnreachable(id()), ResolveError::StreamSilent(id())] {
+            assert_eq!(says(e), t("errors.streams_unreachable"));
+        }
+        assert_ne!(t("errors.streams_unreachable"), "errors.streams_unreachable");
+    }
+
+    #[test]
+    fn a_country_without_youtube_music_is_said_in_our_words() {
+        let e = ResolveError::NotOffered("abc".into()).to_string();
+        assert_eq!(words(&e), t("errors.not_offered"));
+        assert!(!is_unreachable(&e));
+        // As `emit_skip` writes it.
+        let skipped = notice_words(&format!("Skipped ({NOT_OFFERED}): Song"));
+        assert_eq!(skipped, tf("errors.not_offered_skip", &[("title", "Song")]));
+        assert!(skipped.contains("Song"));
+        assert_eq!(notice_words("Skipped (unavailable): Song"), "Skipped (unavailable): Song");
     }
 }

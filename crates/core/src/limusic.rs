@@ -812,6 +812,10 @@ pub struct QueueItem {
     pub reports: i64,
     #[serde(default)]
     pub reviewing: Option<String>,
+    /// How many pending revisions the song has when there are several: approving one closes the
+    /// others. 0 for a single one, and from a service from before it counted them.
+    #[serde(default)]
+    pub versions: i64,
 }
 
 /// Another reviewer's hold on a revision: who, and since when (unix seconds).
@@ -1093,22 +1097,29 @@ pub async fn revert(
     Ok(live)
 }
 
-/// Why a reviewer rejected this account's latest version of the song, when that is the latest and
-/// nothing went live after it. `None` with no session, or nothing to say. `revision` is that version,
-/// which the service still serves to its author, so the editor can open it again.
+/// Why this account's latest version of the song is not live: a reviewer turned it down and nothing
+/// went live after it, or another version went live before anyone reviewed it (`stale`). `None` with
+/// no session, or nothing to say. `revision` is that version, which the service still serves to its
+/// author, so the editor can open it again.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Rejection {
     pub revision: i64,
     pub reason: Option<String>,
     pub at: Option<i64>,
+    pub stale: bool,
 }
 
 fn parse_rejection(body: &Value) -> Option<Rejection> {
-    let r = body.get("my_rejected").filter(|r| r.is_object())?;
+    let of = |key: &str| body.get(key).filter(|r| r.is_object());
+    let (r, stale) = match of("my_rejected") {
+        Some(r) => (r, false),
+        None => (of("my_stale")?, true),
+    };
     Some(Rejection {
         revision: r["revision"].as_i64()?,
         reason: r["reason"].as_str().map(str::to_owned).filter(|s| !s.trim().is_empty()),
         at: r["at"].as_i64(),
+        stale,
     })
 }
 
@@ -1244,6 +1255,9 @@ pub struct MyLyric {
     /// A reviewer changed it before approving it.
     #[serde(default)]
     pub fixed: bool,
+    /// `rejected` by nobody: another version went live before this one was reviewed.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 /// This account's revisions, newest first, 100 at a time from before `before`; the second value
@@ -1377,12 +1391,22 @@ mod tests {
         assert_eq!(parse_rejection(&json!({})), None);
         assert_eq!(
             parse_rejection(&json!({"my_rejected": {"revision": 4, "reason": "timing", "at": 9}})),
-            Some(Rejection { revision: 4, reason: Some("timing".into()), at: Some(9) })
+            Some(Rejection {
+                revision: 4,
+                reason: Some("timing".into()),
+                at: Some(9),
+                stale: false
+            })
         );
         // No reason given is still a rejection, with nothing to quote.
         assert_eq!(
             parse_rejection(&json!({"my_rejected": {"revision": 4, "reason": " "}})),
-            Some(Rejection { revision: 4, reason: None, at: None })
+            Some(Rejection { revision: 4, reason: None, at: None, stale: false })
+        );
+        // Closed because another version went live first: nobody turned it down.
+        assert_eq!(
+            parse_rejection(&json!({"my_rejected": null, "my_stale": {"revision": 5, "at": 9}})),
+            Some(Rejection { revision: 5, reason: None, at: Some(9), stale: true })
         );
         // Nothing to open again, nothing to say.
         assert_eq!(parse_rejection(&json!({"my_rejected": {"reason": "timing"}})), None);
@@ -1769,6 +1793,62 @@ mod tests {
         assert!(!is_own(false, Some("carla"), &shown(Value::Null)), "a mirrored lyric");
         assert!(!is_own(false, None, &shown("carla".into())));
         assert!(!is_own(false, Some("carla"), &None), "no answer: let the service refuse");
+    }
+
+    /// What a vote and a report put on the wire, against a listener of our own: the paths, the
+    /// session and the bodies the service documents, and how its answers read.
+    #[tokio::test]
+    async fn votes_and_reports_are_sent_as_the_service_documents_them() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // No other test here talks to the service, so nothing else reads this meanwhile.
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        std::env::set_var("LIMUSIC_LYRICS_URL", &root);
+        let answers = [
+            ("200 OK", r#"{"up":5,"down":1,"my_vote":1}"#),
+            ("403 Forbidden", r#"{"error":"own"}"#),
+            ("202 Accepted", "{}"),
+            ("429 Too Many Requests", ""),
+        ];
+        let served = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for (status, body) in answers {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let (mut got, mut buf) = (String::new(), [0; 4096]);
+                // The body is JSON and ends the request.
+                while !got.ends_with('}') {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    assert!(n > 0, "cut short: {got}");
+                    got.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                asked.push(got);
+            }
+            asked
+        });
+        let id = "AAAAAAAAAAA";
+        assert_eq!(put_vote("tok", id, 1).await, Ok(Votes { up: 5, down: 1, my_vote: 1 }));
+        assert_eq!(put_vote("tok", id, -1).await.unwrap_err(), "own");
+        assert_eq!(post_report("tok", id, "timing", Some(" late in the bridge ")).await, Ok(()));
+        assert_eq!(post_report("tok", id, "text", Some("  ")).await.unwrap_err(), "rate_limited");
+        std::env::remove_var("LIMUSIC_LYRICS_URL");
+        let asked = served.await.unwrap();
+        let sent = |i: usize| -> (&str, Value) {
+            let (head, body) = asked[i].split_once("\r\n\r\n").unwrap();
+            assert!(head.to_lowercase().contains("authorization: bearer tok"), "{head}");
+            (head.lines().next().unwrap(), serde_json::from_str(body).unwrap())
+        };
+        let vote = format!("PUT /v1/lyrics/{id}/vote HTTP/1.1");
+        let report = format!("POST /v1/lyrics/{id}/reports HTTP/1.1");
+        assert_eq!(sent(0), (vote.as_str(), json!({ "value": 1 })));
+        assert_eq!(sent(1), (vote.as_str(), json!({ "value": -1 })));
+        let noted = json!({ "reason": "timing", "note": "late in the bridge" });
+        assert_eq!(sent(2), (report.as_str(), noted));
+        assert_eq!(sent(3), (report.as_str(), json!({ "reason": "text" })), "no empty note");
     }
 
     /// Same local service: votes and reports, on a song of its own.

@@ -214,9 +214,22 @@ impl InnerTube {
             context: Context,
             input: String,
         }
+        let path = "music/get_search_suggestions";
         let body = Body { context: self.context_for(client), input: input.to_owned() };
-        let value = self.post("music/get_search_suggestions", client, &body, true).await?;
+        let value = self.post(path, client, &body, true).await?;
         let mut r = browse::parse_search_suggestions(&value);
+        // Some accounts get nothing here for any search (#1054), where the same question without
+        // the account is answered.
+        if r.queries.is_empty() && r.items.is_empty() && self.is_logged_in() {
+            tracing::info!(
+                contents = value.get("contents").is_some(),
+                "no search suggestions for this account, asking without it"
+            );
+            let body = Body { context: self.context_anonymous(client), input: input.to_owned() };
+            if let Ok(value) = self.post(path, client, &body, false).await {
+                r = browse::parse_search_suggestions(&value);
+            }
+        }
         self.drop_video_cards(&mut r.items);
         Ok(r)
     }
@@ -325,6 +338,25 @@ impl InnerTube {
         }
         self.drop_blocked_songs(&mut next.items, video_id);
         Ok(next)
+    }
+
+    /// What the uploader wrote under `video_id`. `client` is the WEB client: this is YouTube's own
+    /// watch page, YouTube Music's `next` and `/player` carry none of it (live-checked 2026-12-27,
+    /// 95 KB). Anonymous: nothing in it is the account's.
+    pub async fn description(
+        &self,
+        client: &YouTubeClient,
+        video_id: &str,
+    ) -> Result<Option<String>, Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            context: Context,
+            video_id: &'a str,
+        }
+        let body = Body { context: self.context_anonymous(client), video_id };
+        let value = self.post_no_heal("next", client, &body, false).await?;
+        Ok(metadata::parse_description(&value))
     }
 
     /// The videoId YouTube redirects `video_id` to, if it redirects at all. Some region-locked
@@ -2404,6 +2436,29 @@ mod tests {
         assert!(body["context"].is_object(), "the context is ours: {body}");
         assert!(as_account(&sent[0]));
         assert!(sent[0].header("authorization").is_some_and(|a| a.starts_with("SAPISIDHASH ")));
+    }
+
+    /// #1054: an account YouTube never suggests anything to gets the answer everybody else gets;
+    /// one it answers, or nobody signed in, asks once.
+    #[tokio::test]
+    async fn an_account_without_search_suggestions_asks_without_it() {
+        const SOME: &str = r#"{"contents":[{"searchSuggestionsSectionRenderer":{"contents":[
+            {"searchSuggestionRenderer":{"suggestion":{"runs":[{"text":"a song"}]}}}]}}]}"#;
+        let server = MockServer::start(|req| {
+            let empty = as_account(req) && req.body.contains("nothing");
+            (200, if empty { "{}".into() } else { SOME.into() })
+        });
+        let it = it_against(&server, true);
+        assert_eq!(it.search_suggestions(&web(), "nothing").await.unwrap().queries.len(), 1);
+        let sent = server.requests();
+        assert_eq!(sent.iter().map(as_account).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(it.search_suggestions(&web(), "song").await.unwrap().queries.len(), 1);
+        assert_eq!(server.requests().len(), 3);
+
+        let nobody = MockServer::start(|_| (200, "{}".into()));
+        let it = it_against(&nobody, false);
+        assert!(it.search_suggestions(&web(), "nothing").await.unwrap().queries.is_empty());
+        assert_eq!(nobody.requests().len(), 1);
     }
 
     /// A post for another track than the one the composer was read for is refused by the session,

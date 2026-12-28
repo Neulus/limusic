@@ -446,6 +446,7 @@ impl MenuBarPlayer {
                 true,
                 ink.text,
                 ink.wash,
+                &[],
                 cx,
             )
         };
@@ -599,6 +600,7 @@ impl MenuBarPlayer {
                         true,
                         ink.text,
                         ink.wash,
+                        &[],
                         cx,
                     )),
             )

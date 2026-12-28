@@ -1,6 +1,6 @@
 [package]
 name = "limusic-native"
-# Fork: the fork's own line of native releases (`native-v2.0.0-fork.N` on Neulus/limusic).
+# Fork: the fork's own line of native releases (`native-vX.Y.Z-fork.N` on Neulus/limusic).
 version = "2.0.0-fork.5"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -198,7 +198,8 @@ gpui-base = { path = "vendor/gpui-base" }
 gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }
 # GPUI's Linux backend with fixed-size windows on Wayland (DECISIONS.md D92): a window that is not
 # resizable sends its size as its min and max, so tiling compositors float the mini player. Also a
-# window's own icon, on X11 and Wayland (D147). Marked `LIMUSIC`; a GPUI bump re-vendors it.
+# window's own icon, on X11 and Wayland (D147), touchpad fingers leaving the pad (D196), and a window's
+# opening size without its shadow and its spot on X11 (D197). Marked `LIMUSIC`; a GPUI bump re-vendors it.
 gpui-fast-linux = { path = "vendor/gpui-fast-linux" }
 # GPUI's Windows backend with a pen or a finger fed to GPUI's touch recognizer (DECISIONS.md D94):
 # left as mouse messages, a pen or finger drag scrolled nothing. Also right-to-left text laid out
@@ -212,7 +213,8 @@ gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
 # the GPU (`paint_glyph_moved`, D151). Marked `LIMUSIC`; a GPUI bump re-vendors it.
 gpui-fast = { path = "vendor/gpui-fast" }
 # The media keys' crate on Linux (MPRIS) without its 10 ms poll: 100 wakeups a second for as long as the
-# app ran, playing or not (DECISIONS.md D144). Marked `LIMUSIC`.
+# app ran, playing or not (DECISIONS.md D144). Its position counts on between two updates, and it carries
+# shuffle and repeat, on Windows too (D166). Marked `LIMUSIC`.
 souvlaki = { path = "vendor/souvlaki" }
 # GPUI's text on Linux with the system's font list kept on disk (DECISIONS.md D149): it opened every
 # installed font at each start, and again for each weight and style, 2 to 3 s when nothing had read

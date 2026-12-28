@@ -147,10 +147,16 @@ Conflicts, if any, come from the hook lines marked `Fork` in upstream files; kee
 feature made on `master` is ported here by hand: its engine half goes to `crates/core`, its UI to
 `native/src/ui/fork/`, its strings to `locales/fork/`. Merging `master` would bring the Tauri app back.
 
+Upstream 2.1 translates lyrics too (Google Translate or an OpenAI-style key, `lyrics/translate.rs` and
+`settings/translate.rs`). The fork leaves that out for its own AI translation: keep those files, their
+settings and the `lyrics_translations` table deleted when merging.
+
 ## Releases
 
-The version is the fork's own line, `2.0.0-fork.N`, in both `Cargo.toml` and `native/Cargo.toml`. The
-updater only moves to a higher version.
+The version is the fork's own line, `X.Y.Z-fork.N`, in both `Cargo.toml` and `native/Cargo.toml`, with
+`X.Y.Z` the upstream version it is built on (a beta counts as the version it leads to). The updater
+only moves to a higher version. A `-fork.N` version is offered to every installed copy; upstream's
+Settings ▸ About ▸ Beta versions changes nothing here, as the fork publishes no betas.
 
 `native.yml` and `native-macos.yml` build every push to `gpui` (Linux AppImage, .deb and .rpm, Windows
 setup, macOS .dmg and .app.tar.gz, each with `limusic-ai` beside the app). `native-release.yml` makes a
@@ -158,7 +164,7 @@ release from those builds, signed with the fork's updater key, as a **draft** pr
 `native-v<version>` that never becomes the repository's Latest.
 
 ```bash
-V=2.0.0-fork.3
+V=2.1.0-fork.1
 gh workflow run native-release.yml --repo Neulus/limusic --ref gpui -f version=$V
 gh release edit native-v$V --repo Neulus/limusic --notes-file notes.md
 scripts/channel.sh publish $V     # publishes the draft and moves the update channel to it

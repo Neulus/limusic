@@ -195,8 +195,8 @@ pub struct ScrobbleConfig {
     /// the song title itself ("Blinding Lights - Chromatics Remix"), and only the user knows
     /// which kind they listen to.
     split_video_titles: bool,
-    rules: Vec<Rule>,
-    edits: Vec<Edit>,
+    pub(crate) rules: Vec<Rule>,
+    pub(crate) edits: Vec<Edit>,
     /// `lastfm_primary_artist` / `lastfm_primary_strict` (#231). They predate the tab and keep
     /// their own settings rows, so [`Self::load`] copies them in; the preview passes them inline.
     /// Never written back into the blob: the rows are where they live.
@@ -243,12 +243,12 @@ impl ScrobbleConfig {
 /// is how a title like "Artist - Song" gets split without a dedicated option per site.
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
-struct Rule {
-    enabled: bool,
+pub(crate) struct Rule {
+    pub(crate) enabled: bool,
     /// `title` | `artist` | `album`.
-    field: String,
-    find: String,
-    replace: String,
+    pub(crate) field: String,
+    pub(crate) find: String,
+    pub(crate) replace: String,
 }
 
 impl Default for Rule {
@@ -261,23 +261,23 @@ impl Default for Rule {
 /// scrobble already sent, so this is how a wrong one stops recurring.
 #[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
-struct Edit {
+pub(crate) struct Edit {
     /// The video id this edit is for. Empty on edits imported from Pano Scrobbler, which match on
     /// the `from_` fields instead.
-    key: String,
+    pub(crate) key: String,
     /// What YouTube called the track. With a `key` this is only for display; without one, every
     /// non-empty field has to equal the track's (ignoring case), so `from_artist` alone matches
     /// every track by that artist.
-    from_artist: String,
-    from_title: String,
-    from_album: String,
+    pub(crate) from_artist: String,
+    pub(crate) from_title: String,
+    pub(crate) from_album: String,
     /// What Last.fm gets. Empty keeps YouTube's value. Rules don't touch an edited track: the edit
     /// is the user's final answer for it.
-    artist: String,
-    title: String,
-    album: String,
+    pub(crate) artist: String,
+    pub(crate) title: String,
+    pub(crate) album: String,
     /// Don't scrobble this track at all.
-    skip: bool,
+    pub(crate) skip: bool,
 }
 
 impl Edit {
@@ -314,6 +314,8 @@ enum Msg {
     /// the token so a listen can never go to one server with the other's token.
     Token(Option<(String, String)>),
     Config(Box<ScrobbleConfig>),
+    /// Private session on or off.
+    Private(bool),
 }
 
 /// The track as YouTube describes it. What gets sent is [`resolve`]d from this at send time, so
@@ -382,6 +384,12 @@ impl LastfmHandle {
         let _ = self.tx.send(Msg::Config(Box::new(cfg)));
     }
 
+    /// Private session on or off: nothing goes out while it is on, nor for the track playing as it
+    /// starts or ends.
+    pub fn set_private(&self, on: bool) {
+        let _ = self.tx.send(Msg::Private(on));
+    }
+
     fn set_session(&self, key: Option<String>) {
         let _ = self.tx.send(Msg::Session(key));
     }
@@ -443,6 +451,9 @@ struct Scrobbler {
     heard: Arc<AtomicU64>,
     last_pos: Option<f64>,
     scrobbled: bool,
+    private: bool,
+    /// The track is one a private session was on for, whole or in part: it stays out for good.
+    hushed: bool,
 }
 
 impl Scrobbler {
@@ -465,6 +476,8 @@ impl Scrobbler {
             heard,
             last_pos: None,
             scrobbled: false,
+            private: false,
+            hushed: false,
         }
     }
 
@@ -486,6 +499,7 @@ impl Scrobbler {
                 self.heard.store(0, Ordering::Relaxed);
                 self.last_pos = None;
                 self.scrobbled = false;
+                self.hushed = self.private;
                 self.now_playing().await;
             }
             Msg::Album { video_id, album } => {
@@ -517,6 +531,10 @@ impl Scrobbler {
             // ponytail: "now playing" isn't re-sent on a config change. The tab saves as the user
             // types, and each service would get one call per pause in typing a rule.
             Msg::Config(cfg) => self.cfg = *cfg,
+            Msg::Private(on) => {
+                self.private = on;
+                self.hushed = true;
+            }
         }
     }
 
@@ -525,7 +543,7 @@ impl Scrobbler {
     /// time, from whichever credential is set.
     fn outgoing(&self) -> Option<Resolved> {
         let t = self.track.as_ref()?;
-        if !self.cfg.enabled {
+        if !self.cfg.enabled || self.hushed {
             return None;
         }
         let r = resolve(t, &self.cfg);
@@ -777,7 +795,7 @@ fn apply_rule(re: &regex::Regex, field: &str, replace: &str, r: &mut Resolved) -
 
 /// "Artist - Song" out of a video title: the first dash with spaces around it (hyphen, en or em
 /// dash) and text on both sides.
-fn split_title(title: &str) -> Option<(String, String)> {
+pub(crate) fn split_title(title: &str) -> Option<(String, String)> {
     let (at, sep) =
         [" - ", " – ", " — "].iter().filter_map(|s| title.find(s).map(|i| (i, *s))).min()?;
     let (artist, song) = (title[..at].trim(), title[at + sep.len()..].trim());
@@ -800,7 +818,7 @@ fn split_title(title: &str) -> Option<(String, String)> {
 /// them. "feat." needs no handling, YouTube Music puts features in the track title, which is also
 /// where Last.fm wants them.
 // ponytail: separator scan. A real credit parser only if users report bylines it gets wrong.
-fn primary_artist(artists: &str, strict: bool, runs: &[ArtistRun]) -> String {
+pub(crate) fn primary_artist(artists: &str, strict: bool, runs: &[ArtistRun]) -> String {
     let mut cuts = vec![","];
     if strict {
         cuts.push("&");
@@ -991,7 +1009,7 @@ pub async fn connect(state: Arc<AppState>) -> Result<(), String> {
                 }
             }
         }
-        emit_state(&state.app, false, None, Some("Last.fm authorization timed out — try again"));
+        emit_state(&state.app, false, None, Some("Last.fm authorization timed out. Try again."));
     });
     Ok(())
 }
@@ -1008,6 +1026,22 @@ pub fn status(state: &AppState) -> serde_json::Value {
     let key = state.db.get_setting("lastfm_session_key").filter(|s| !s.is_empty());
     let username = state.db.get_setting("lastfm_username").filter(|s| !s.is_empty());
     serde_json::json!({ "connected": key.is_some(), "username": username })
+}
+
+/// Whether what plays is sent anywhere: an account is connected, here or on ListenBrainz, and
+/// scrobbling is on. Read each time a song's menu opens, so of the config only that field: one with
+/// an import's edits is megabytes.
+pub fn scrobbling(state: &AppState) -> bool {
+    #[derive(serde::Deserialize)]
+    struct On {
+        enabled: Option<bool>,
+    }
+    let get = |key: &str| state.db.get_setting(key).filter(|v| !v.is_empty());
+    let on = || {
+        let cfg = get("lastfm_config").and_then(|c| serde_json::from_str::<On>(&c).ok());
+        cfg.and_then(|c| c.enabled).unwrap_or(true)
+    };
+    (get("lastfm_session_key").is_some() || get("listenbrainz_token").is_some()) && on()
 }
 
 /// The connected user's public profile, for the Scrobbling tab's account card. `None` when nobody
@@ -1544,5 +1578,34 @@ mod tests {
             &ScrobbleConfig::default(),
         );
         assert_eq!(r.skip, Some("incomplete"));
+    }
+
+    /// Signed in nowhere, so nothing is sent: only what would be.
+    #[tokio::test]
+    async fn a_song_a_private_session_touched_stays_out_after_it() {
+        struct NoWindow;
+        impl crate::host::Frontend for NoWindow {
+            fn emit_json(&self, _event: &str, _json: String) {}
+        }
+        let mut s = Scrobbler::new(
+            App::new(NoWindow),
+            None,
+            None,
+            ScrobbleConfig::default(),
+            Arc::default(),
+        );
+        let next = || Msg::Track(Box::new(track("Rain", "Someone", false)));
+        s.apply(next()).await;
+        assert!(s.outgoing().is_some());
+        s.apply(Msg::Private(true)).await;
+        assert!(s.outgoing().is_none(), "playing as it started");
+        s.apply(next()).await;
+        assert!(s.outgoing().is_none(), "played in it");
+        s.apply(Msg::Private(false)).await;
+        let album = Msg::Album { video_id: "T1Vkc5w79-M".into(), album: "Weather".into() };
+        s.apply(album).await;
+        assert!(s.outgoing().is_none(), "still the same song");
+        s.apply(next()).await;
+        assert!(s.outgoing().is_some());
     }
 }

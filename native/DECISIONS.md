@@ -272,7 +272,7 @@ slow 320 ms, `cubicOut` (0.33, 1, 0.68, 1) for enter and exit both (Svelte runs 
 `ui/motion.rs` holds the app's transitions: `Hover` / `hovered` (150 ms, Tailwind's 0.4-0-0.2-1),
 `follow` (0..1 toward a bool, CSS-like reversal), `arrive` (0..1 since a key changed; the first
 sample is done), `crossfade` (starts once the next cover has decoded), `smooth_wheel` (one capture
-listener for the window: a wheel notch becomes pixel steps on a 120 Hz timer, about 180 ms,
+listener for the window: a wheel notch becomes pixel steps, one a frame (D198), about 180 ms,
 touchpads untouched), `mix` for colour fades, `reveal` for things that show on hover. The maintainer
 took every recommendation: page switch = fade plus 8px rise, the card cover zoom comes back, kit
 buttons keep their instant hover.
@@ -2412,6 +2412,7 @@ first thing `main` reads. Anything that starts the classic app from here goes th
 to take the classic install over, which this beta does not do.
 
 ### D120. The Tauri app's look, pins and saved library come over once; the saved library is a row of the engine (2026-12-19, packet S1)
+Recent searches come over too since D158 (2026-12-26).
 **Decision:** the first start that finds the Tauri app's copy of its webview preferences
 (`auto_backup_web_prefs`, written at every start since 1.6) writes each value this app
 understands into its own `native_` row, never over one already set here, logs what it leaves out
@@ -2542,11 +2543,14 @@ faint wash; one among outline buttons is the kit's outline danger. An icon alone
 (`widgets::danger_icon`), such as the bin on every row of a list, stays muted at rest and turns red
 under the pointer, so a column of them is not a column of red. The step that commits (a dialog's
 OK, an armed second click) is the kit's filled `danger()`, and the dialog's icon is red. Red: Delete
-playlist, folder, comment, preset, voice model, lyric line; Remove from playlist, queue, library
-(where the library lists it), folder; Clear the queue, a line's timing, listening stats; Remove
+playlist, folder, comment, preset, voice model, lyric line; Remove from playlist, library
+(where the library lists it), folder; Remove several from the queue; Clear the queue, a line's timing, listening stats; Remove
 cover; kick a listener. Not red: the off half of a toggle that sits in the same place (Remove from
 library on a card or page, unlike, Remove from shortcuts, unpin, unblock), sign out, leave, and
 clearing what is only a field, the selection, the cache, notifications or recent searches.
+Remove from queue in a song's menu is not red either, and sits with Play next and Add to queue
+(2026-12-26, maintainer): nothing kept is lost, and with Remove from this playlist under it (#1049)
+two red entries said the same thing about two very different actions.
 Removing an account from the switcher keeps its muted dialog: red there reads as "delete your
 Google account".
 **Why:** the maintainer noticed Delete and Remove looked like every other entry and asked for
@@ -3274,7 +3278,7 @@ sweep instead of in place of it. Everything is off by default.
   text would glow as a smudge, so the accent glows there.
 - **Color:** the theme's text, its accent, or one of the eight accent picks, each brought to the
   brightness the light or dark mode needs. It reuses `native_lyrics_accent` ("0", "1", "#rrggbb").
-  The mini player's column, which lights whole lines, takes the color and nothing else.
+  (The mini player drew whole lines in this color and nothing else until D186.)
 - **One panel, two places** (`lyrics/look.rs`): the lyrics footer's popover and Settings › Playback ›
   Lyrics display. A sample line at its top sings each pick, so Settings is no longer tuned blind, and a
   reset appears once anything is off its default.
@@ -3421,3 +3425,428 @@ of switches would not show an order that runs sideways; a copy of the bar is how
 later shows by itself. A new icon is an `Item`, drawn in `Shell::bar_item`; one that reports something shows only while it
 is on (`Item::is_service`) unless the listener wants it always. The top bar comes as D77 left it: a new `Item` that is not
 part of that starts under Add to the bar.
+
+### D158. Linked devices share the look and the recent searches, as Limusic 1.6 does (2026-12-26)
+Adds to D99, refines D120.
+**Decision:** Settings › Appearance has "Match my other devices" while a link exists, and recent searches go both ways
+with a device both sides share with (the switch D99 has on each device). The messages are 1.6's and the phone's, unchanged:
+`sync_theme` and `sync_searches` (`limusic_core::devicelink`), read and written in `ui/linked.rs` and `search/recent.rs`.
+- **What the look is:** the preset, the accent, the tint, the roundness and the two bundled faces; null is the preset's
+  own, so matching a device that set none of them clears the ones here. **Light or dark is not on the wire**, nor are a
+  song's colours: each device keeps its own. A face only this computer has goes out as null, and a look that names no
+  face leaves that one where it is; 1.6 dropped it.
+- **No echo:** what is drawn is held against the wire's look as last sent or taken (`linked::Sent`), after every
+  `theme::apply`. Only a difference counts as a change by the listener. So a look put on, light or dark, a cover's colours
+  and the same theme picked again send nothing, and a new way to change the look is covered without calling anything.
+- **Several devices:** the newest look wins on its own time and is passed on under it. From when the engine takes a look
+  until the window has it on, a device that asks gets nothing: it used to get the old look under the new time, and kept it.
+  A change made here is always stamped past the look it replaces, so a device with a fast clock cannot turn it down.
+- **Searches** keep when each was made, the last 50 removals and the last clear, in the row they had
+  (`native_recent_searches`; a plain list from before gets its times once). Per search the latest time wins; a merge that
+  changes nothing sends nothing. Twelve are kept here, 50 on the phone, 10 in 1.6: that settles too. They come over from
+  1.6 with their removals (D120 left them there), or a phone that was away would bring back a list cleared before the move.
+**Why:** 1.6.0 announced it, and someone moving to 2.0 lost it.
+**Binds:** the field names are a contract with installed phones and 1.6 desktops: add a field, never change one. A new part
+of the look that a phone has too goes in `linked::wire` and `linked::taken` together. Something that shows the look's
+values and keeps a copy (a slider) follows `linked::Arrived`. The recent searches are read through `recent::model` and
+changed through `recent::change`, never by the row.
+
+### D159. Limusic's lyrics are rated and reported in the source picker; a lyric file is a source of its own (2026-12-26)
+**Decision:**
+- **Rating is a row of the source picker** (`lyrics/footer/rate.rs`), under Timing: a pill with a thumb up, a thumb
+  down and a flag, each count beside its thumb. It shows only when the lyrics on screen are the revision Limusic has
+  live: a vote on a newer one would land on words the listener has not seen. Unison's row still leads to its own site,
+  which takes the votes, and the other providers take none.
+- **Nobody signs in for it.** The engine makes an anonymous account with the first vote or report.
+- **A vote shows at once** and goes back when the service refuses it. A click while one is on its way is sent after it.
+  Votes belong to a revision: another song, source or revision on screen asks again and drops the late answer.
+- **The author sees the counts** with nothing to press: the service takes no vote or report on one's own lyric.
+- **A report asks for one of four reasons and an optional note**, in the picker, which hides its lower rows meanwhile so
+  the form fits a short window. After it the row says a reviewer will look at it and the flag is gone, for that
+  revision, until the app is restarted.
+- **In a short window the rows under the sources scroll with them** (`SHORT_PX`), or at the smallest one they left no
+  provider in sight. A new row of the picker goes in that group, never pinned.
+- **"From a file" is a row of the picker** (`lyrics/footer/file.rs`), under Automatic: an LRC, enhanced LRC or TTML from
+  this computer, also by dropping it on the lyrics. It is kept for the song like a source picked by hand (provider
+  `file`, pinned), named in the footer by the file's name, and Automatic takes it away. The file's `[offset:]` becomes the
+  Timing nudge. A file that is too large, not UTF-8 or has no timing says which, and the lyrics stay as they were.
+- **Only the listener's own lyrics are saved** as an LRC: their work on Limusic, or a file they loaded. This is the
+  maintainer's rule from the Tauri app (#772): the app hands out no provider's lyrics and no other contributor's. The button
+  is an icon in the footer that is there only then. The file has word times where the lyrics do, and the nudge is in
+  the times, since most players skip the `[offset:]` tag.
+
+**Why:** the Tauri app asked the service twice for the same thing (the picker and the save button), dropped a second
+click on a thumb, hid the counts from the author, offered to report again as soon as the picker was opened anew, saved a
+nudged lyric with its old times, and could load a file only into the editor.
+**Layouts:** the player view, the side panel and theater mode draw the same footer, so all three have both. The mini player
+has no footer: its column is for reading along, and it is too narrow for the picker.
+**Binds:** a view that takes dropped files of its own passes every other file to `files_dropped` (`ui/mod.rs`). Saving
+lyrics that are not the listener's own is the maintainer's call, not a missing feature.
+
+### D160. Search picks songs and videos together, with the playlist's select mode (2026-12-26)
+Builds on D137 and D155.
+**Decision:** the Search page has the select mode albums and playlists have, the same toggle, boxes, bar and keys.
+- **What can be ticked:** what plays as one song, which is the songs' rows and the videos' cards, on All and on their own
+  tabs. Not the top result (a card with its own Play, radio and ⋯; when it is a song, the Songs tab lists it), nor albums,
+  artists and playlists, which open. One selection holds songs and videos, and the bar's actions fit both: Play next, Add to
+  queue, Add to playlist, Play only these on repeat. No like in it, as in a playlist: YouTube takes likes one at a time
+  (D137).
+- **Select all is what is loaded**, and says how many. A search has no end, so it never asks for the next page. On All it is
+  the songs listed there, never videos further down the page.
+- **It ends with its results:** a new search, another tab, another page. More results at the end, and songs from AI
+  artists shown or folded away, move the ticks with their songs. A narrower window that draws fewer songs on All keeps
+  the others ticked, and the bar says how many are hidden.
+- **The toggle sits beside the category chips**, pinned with them, and is off, not gone, on a tab with nothing to pick.
+- **In playlists too:** Ctrl (⌘) or Shift on a song starts select mode with it, Escape leaves it before it does anything
+  else on the page, and Play next and Add to queue in a ticked row's menu take every ticked song (the queue's rows too), as Save did. Rating,
+  sharing, blocking and Remove in that menu stay the row's own.
+**Why:** the Tauri app kept two selections here, one bar over the other, because its Select all would have ticked videos
+nobody looked at; stopping Select all at the songs does the same with one. Its ticks also could not be started without
+the toggle, which is a trip away from the row on a long list.
+**Dropped:** ticks kept across tabs or searches: a selection nobody can see gets queued by surprise.
+**Binds:** a page with songs to pick is `select::Picking`, never a bar or an Escape of its own. A bulk action is added to
+the trait, so every such page gets it, and never one that sends a request a song.
+
+### D163. An import from another scrobbler means the same here, or stays behind with its reason (2026-12-26)
+**Decision:** Settings › Scrobbling imports Pano Scrobbler's export (today's and the older `edits` / `regex_edits` one) and
+Web Scrobbler's three (edited tracks, regex edits, blocked tags). `crates/core/src/scrobble_import.rs` reads them, from the
+two projects' source as the format; the window only shows what it says.
+- **Nothing is bent.** Patterns go through `translate`, from Java's or JavaScript's syntax to Rust's: what compiles in both but
+  means something else (`a++`, `\w` in JavaScript, a `[` in a class, `\<`) is rewritten or refused. What this app has no word
+  for (a rule on several fields, for other apps only, one that blocks or stops the rules after it, the album artist, emptying an
+  album) is left out and listed with its name under the reason.
+- **Asked first.** The dialog's counts come from the merge that will write (`Import::merge`), run on a copy. What came from the
+  file goes after the listener's own; where both have an edit for one song, theirs stays unless they turn the switch on.
+- **Limits:** 8 MB, 300 rules (Pano's own), 10,000 edits, 1,000 characters an entry, 1 MB a compiled pattern. The regex crate
+  matches in linear time, so no pattern can hang; the last limit is for the time one takes to build.
+- **Dropped on the window**, a `.json` is read before the Spotify import sees it: nothing but its contents tells the two apart.
+  Any drop right after a key press was lost (GPUI, keyboard modality); the vendored `gpui-fast` has a line for it, marked LIMUSIC.
+**Known difference:** an edit is final here, so rules do not run on an edited song, as Pano's do. An extraction that names no
+album keeps YouTube's, where Pano drops the player's.
+**Why:** a rule that quietly does something else writes wrong names into a public profile, which Last.fm has no way to undo. The
+Tauri app's import wrote at once and gave one count for all it had left out.
+**Binds:** a new kind of entry is imported when it does here what it did there, and otherwise gets a `Why` and its words. A new
+field in the scrobbling config is changed through `Settings::scrob_set`: the preview is worked out again only when it counts a
+change.
+
+### D164. One song whose audio server is silent is skipped, a second in a row stops the queue (2026-12-26, maintainer's call)
+**Decision:** a song that got stream URLs and no answer from any of the hosts behind them is skipped like an unavailable
+one. When the next song meets the same silence, the queue stays where it is and says that YouTube's audio servers did not
+answer. Pressing play then tries that song again and does not skip, until some stream host answers or half an hour has
+passed.
+**Why:** one song can sit on a dead server while the rest play, and holding the queue on it stops the music for nothing. A
+firewall or a VPN that blocks every server looks the same on the first song, and skipping on silence alone walked the
+whole queue and emptied it (#561).
+**Binds:** `Orchestrator::resolve` tells the two apart (`StreamSilent`, `StreamsUnreachable`), so a caller only asks
+`affects_every_track()`. Dropping a row ahead of time also needs an answer for the song after it
+(`streams_answer_after`). A local file, a cached URL or a playlist (its host is not the segments') is no answer.
+
+### D165. Turning shuffle on partway shuffles the whole playlist (2026-12-26, maintainer's call)
+**Decision:** shuffle turned on while a playlist plays also takes in its songs before the playing one, unless this queue has
+played them. A playlist started at song 55 and then shuffled covers songs 1 to 54 too. What was played stays in front
+as history, and so do a song added by hand and autoplay's. Turning shuffle off puts the playlist back in its order.
+**Why:** starting a playlist with shuffle already on covered all of it, and turning it on a moment later only what was left
+below the clicked song, so the same two clicks in another order gave another result (asked for twice on Discord).
+**Known limits:** what was played is remembered for as long as the queue and the app live, not across a restart: after one,
+every song before the playing one counts as unplayed. A radio is left alone, nothing in it was skipped by accident.
+**Binds:** `QueueState::seek_to` is the one place the pointer moves within a queue, and notes the row it leaves; a new way to
+move it goes through there.
+
+### D166. The system's media controls count the song on by themselves, and carry shuffle and repeat (2026-12-27, maintainer's call on the vendored crate)
+Refines D144.
+**Decision:** our copy of souvlaki answers a D-Bus question for the position with where the song is at that moment, counted
+from the last update, and says so (`Seeked`) when it jumps. The engine sends a position only when that count would be wrong: play,
+pause, a seek, a stall, a new song (`MediaPush::due`). The same copy carries shuffle and repeat both ways, on Linux and
+Windows (#871).
+**Why:** as published it answered with the last update and never announced a seek. GNOME's seek bar stood still for 2 to 3 seconds
+at a time, and for as long as a linked phone played, which sends an update only when something changes (#1002). Every update wakes each
+media widget on the desktop, so sending more of them was the wrong way out: playing now sends none.
+**Known limits:** Windows and macOS still hear the position every 3 seconds, nobody has checked what their controls count to
+alone. macOS shows no shuffle or repeat. The system has one shuffle: on keeps dynamic shuffle as it is, off ends both.
+**Binds:** both workspaces patch souvlaki to `native/vendor/souvlaki` (root `Cargo.toml` too, or the engine's own tests do not
+build). A new thing the controls should show goes to them only when it changes.
+
+### D167. An empty Home or a refused song asks once whether YouTube Music is offered here (2026-12-27)
+**Decision:** when Home comes back with nothing, or no client will play a song, the engine opens YouTube Music's front page, at most once
+a minute. Visitors from a country without it, or behind a VPN that ends in one, are sent to `/coming-soon`, and only then
+does the app say that the country or a VPN is the likely reason. No connection, a bot check and a sign-in keep their own words.
+**Why:** a listener's Home stayed empty with no reason given, and the reason was where their VPN came out. The replies themselves do
+not say: a refused song reads "Video unavailable", the same as a deleted one (#564).
+**Binds:** `InnerTube::music_offered`. The words say "most likely": the redirect is a fact, why it happened is not. Songs are
+still skipped one by one there, since the clients that are not YouTube Music's own play most of them.
+
+### D168. A song prepared for karaoke keeps its vocals, and the player mixes them in (2026-12-27)
+**Decision:** what karaoke prepares is four channels: the music's left and right, then the vocals', which add up to the original. One
+entry of mpv's filter chain (`crates/player/src/vocals.rs`) mixes them to stereo with the vocals at the level the panel's slider sets, 0 to
+100%, kept across launches. The slider moves the running filter, so nothing reloads and no song is prepared again.
+**Why:** a level could also be reached by playing the original beside the instrumental, but two files on two clocks drift, and mpv's own
+way to mix two files (`lavfi-complex`) starts the song over at each change. One file has one clock.
+**Cost:** a prepared song takes twice the disk, and the first copy of each one made before this is not used again: it goes when the cache
+makes room.
+**Known limit:** a listener's own 5.1 file played while karaoke is on has its back channels at the vocals' level.
+**Binds:** nothing may hand mpv a prepared song before `Player::set_vocals`: without the filter its vocals play in full. The filter's text
+never holds the level (D150's rule). It comes before the track's gain, whose limiter has to see the peaks of music and vocals together.
+
+### D169. The engine writes English, and the sentence itself is its key (2026-12-27)
+**Decision:** a message from the engine or the Listen Together server stays the English sentence it is. The window looks it up in
+en.json's `engine` section (`i18n::engine`), where the same sentence stands with `{name}` for what changes, and shows the listener's
+language. A sentence that is not there is shown in English, as before. `toast::words` and `toast::notice` do it, so every toast and
+error page has it.
+**Why:** the engine hands its messages on as plain text (`Err(String)`, an event's `message`) in some 70 places, and the server sends
+sentences, so a key beside each would have meant another type through all of them and a change of the server's contract.
+**Binds:** a new sentence the listener can see goes into `engine` too. A test fails when one of the two is changed and the other is not.
+Text shown outside a toast or an error page goes through `toast::words`.
+
+### D170. A list YouTube made plays the song, not the music video it holds (2026-12-27)
+**Decision:** in a queue started from a mix or a playlist YouTube made (`RD…`), a row that holds a music video becomes the song it
+is of just before it is played or lined up. The song is found by a search and taken only on a sure match; the video stays as
+the row's other version. Nothing changes with "Play the video first" on, for a row the listener added, or in a playlist a person made: a
+video there was put there.
+**Why:** those lists hold the video wherever a song has one (46 of 52 rows in the list looked at), so they played intros, sketches and
+other cuts. YouTube's own pairing of the two reaches only some accounts, so it cannot be asked.
+**Cost:** one search per song, kept in `import_matches` under `video:<id>`, so a list played again asks nothing. The song on its way waits up
+to 2 seconds for it, then the video plays.
+**Binds:** never look a whole list up at once: 100 searches in a row are what gets an address flagged. The playing row of a page is found
+with `DetailPage::is_now`, which knows both versions.
+
+### D171. A song is heard once half of it played in one go (2026-12-27)
+**Decision:** "Shuffle songs you haven't heard" on an artist's page leaves out a song when this device's listening history holds one play of at
+least half of it. The same title by the same artist is the same song, and so is its music video. A play of unknown length counts.
+**Why:** a play is stored after 30 seconds, so a song skipped at 40 would never come up again if every play counted; and a single and its
+album hold one song under two ids.
+**Known limits:** plays from before Limusic, on Last.fm for example, are not known. A live version or a remix is a song of its own.
+**Binds:** ask `stats::unheard` wherever a screen speaks of songs not heard yet.
+
+### D175. The in-app shortcuts can be changed, in the list that shows them (#876, 2026-12-27)
+**Decision:** a click on a shortcut's keys in the Ctrl+H list records new ones. The app's own keys stay a table in `ui/keys.rs`;
+what the listener changed is kept beside it (`native_app_keys`, action to key, empty for none), so a default we change later
+reaches everyone who left it alone. A key moved to one action leaves the one that had it, and that one says so. Escape and
+Enter cannot be given away: they close and confirm. A key in use as a global hotkey is refused, by name.
+**Why:** asked for by listeners whose hands know another player's keys (arrows to change songs, not to seek). One list that shows
+and changes them is easier to find than a second page in Settings, which only links to it.
+**Binds:** a new shortcut is an `Entry` in the tables, with a stable id. What a tooltip or a chip shows comes from
+`keys::current` / `keys::caps`, never a literal: the literal is wrong for whoever changed it.
+
+### D176. The wallpaper palette reads the classic app's file, and is followed by looking at it (#631, 2026-12-27)
+**Decision:** with the switch on, `limusic/matugen.css` in the config folder draws the whole app over the theme preset, the accent
+and the cover's colours, light or dark by its own background. The file is the one the classic app read, CSS variables
+and all, so nobody's Matugen, wallust or pywal template changes. The app looks at the file's time every 2 seconds, only
+while the switch is on.
+**Why:** a folder watch sees nothing when the file is a link into another tool's cache, which is how pywal is set up, and costs a
+dependency. One `stat` every 2 seconds is not measurable.
+**Known limit:** hex, `rgb()`, `oklch()`, `color-mix()` and `var()` are read, no other CSS. A colour missing from the file keeps the preset's.
+**Binds:** `theme::apply` is the one place that decides which palette draws; anything that paints from the preset directly would
+miss it. The guide is `docs/MATUGEN.md`.
+
+### D177. Chapters come from the uploader's description, one request per long track (#852, 2026-12-27, maintainer's call)
+**Decision:** a track of 10 minutes or more asks YouTube for its description once per run and reads the first timestamp list in it, by
+YouTube's own rule: it starts at 0:00, only goes up, and has three lines or more. Never a comment's. A bar too short for its
+chapters (under 12 px each on average) is drawn whole; their titles still show under the pointer.
+**Why:** no reply the player already gets carries the description. A song has no chapters, so asking for every track would double
+the requests for nothing. A list in a comment costs more requests and can be wrong or a joke.
+**Binds:** every seek bar draws its gaps and titles through `ui/chapters.rs` (`chapters::seek`, `titled`): a new seek bar does too.
+
+### D178. Ctrl+K answers from this computer first (#834, 2026-12-27)
+**Decision:** what the listener has (playlists, albums, artists, followed channels, songs heard, local files) shows above YouTube's
+answers at once, matched as the library page's own search does. A song lists there only when it is on record here.
+**Why:** it is what most searches are for, and it needs no request and no network.
+**Known limit:** a liked song never played on this computer is found by YouTube's half only. The likes are pages on YouTube's side.
+**Binds:** the search page's typeahead is unchanged: it stands for a search of YouTube Music.
+
+### D179. A Google Takeout becomes plays with an origin of their own (#867, 2026-12-27)
+**Decision:** the YouTube Music entries of a Takeout's watch history become `listens` rows with the origin `takeout`. They count in
+the stats, the Recap and On Repeat, are never sent to a linked device, and can be taken out again by themselves. JSON
+only; the web page Google makes by default is refused with the words that fix it.
+**Why:** the export says when, not how long. The time is the gap to the next thing watched, at most the song's length (3:30 when no
+play of it is on record), and a gap too short to have counted here is left out as a skip. Limusic reports its own plays to YouTube, so
+a play within 5 minutes of one already counted is the same one. The page is not read because it writes its dates in the
+account's language.
+**Binds:** `Db::save_received_listens` is the one way in for plays from elsewhere, in batches, so the window never waits on
+the database. The words around a title ("Watched ...") are read off the file, never listed per language.
+
+### D185. Lyrics are translated by Google or by the listener's own AI, off until switched on (2026-12-27, maintainer's pick, #849, #1031)
+**Decision:** when the source brings no translation in the listener's language, the engine gets one
+(`limusic_core::lyrics::translate`).
+- **Two translators, one switch.** Google's free endpoint, which needs no account, or any service that speaks OpenAI's chat
+  API with the listener's own address, model and key: OpenAI, Gemini, OpenRouter, a model on their own computer.
+- **Off until switched on**, because the lines leave the computer. The Translation pill in the footer then opens a card that says
+  what goes to whom, with the button that turns it on. Once on, the pill only shows and hides translations; hidden, nothing
+  is sent.
+- **One request a song, for a song whose lyrics are on screen**: a view asks (`NowLyrics::untranslated`), after 800 ms, so a song
+  skipped past is never sent. Plain English is not sent for a reader of English. After Google says "too many", songs wait 15
+  minutes; Try again does not.
+- **Kept by its words, not by its song**: the key is a hash of the lines, the language and the translator, so another source or
+  another upload with the same lyrics costs nothing, and corrected lyrics are translated again.
+- **A source's own translation wins when it is in the language** (Netease, simplified Chinese only), else ours replaces it.
+- **The lyrics never wait for it.** They show at once, the translation fades in under them, and a failure is one line over their
+  foot that moves nothing.
+- **The key and everything about where it goes stay on this computer** (`NATIVE_INTERNAL_KEYS`): a backup that could change the
+  address would have the key sent somewhere else. Each service keeps its own key and model, so trying another loses nothing,
+  and turning "Other" to another server drops its key.
+- **It lights up with the singing** in songs timed by the word, a switch of its own, on by default. Nobody timed it, and which
+  word means which is not known: a word as far into the line by length as one the singer is on lights with that one, so it
+  waits and runs where the singer does (`spread`, which untimed readings use too). Only the light moves: a held note's letters
+  cresting and glowing at 14 px read as a flicker, and nobody sings the letters of a translation.
+- **One tile a service, with its maker's own logo**: a logo is a name here, not one of the app's icons, so it is the one place
+  that takes no HugeIcon and, for Google Translate and Gemini, no theme colour. Google Translate is named in full, under its own
+  logo: "Google" with the G reads as the Google account the listener signs in with. A service's models are read from the service, never listed in the
+  app: they change every few months.
+
+**Why:** #849 asked for the listener's own AI key, which few people have; Google answers for everyone, and the key is there for
+better words and for the day Google closes that door, which it may without notice: the endpoint is not a public API. A model
+shipped with the app (Firefox's) was turned down: 15 to 85 MB for each language and an engine to build on three systems.
+**Layouts:** the side panel, the now playing view and theater mode draw the same view and footer, so all three have it. The mini
+player draws the translations without the footer (D186).
+**Binds:** a new view of the lyrics draws `LyricLine::translation` and never asks for one itself. A new setting that says where
+lyrics are sent goes in `NATIVE_INTERNAL_KEYS`.
+
+### D186. One lyrics view for every place, and a new highlight turns into place (2026-12-27)
+**Decision:** the mini player's column is `LyricsView` too, instead of a smaller copy that lit whole lines. A view is made for
+one of three places (`Place`): the player's (`new`: the tab, the side panel, theater), a page's preview (`preview`: the lyric
+editor, the review page) and the mini player (`mini`). A place only says what comes around the lines and how big they start:
+the footer with its source picker and display popover, a menu, a scrollbar, padding. How a line lights, moves, glows, reads and
+translates is the same code for all, and the listener's text size scales each from its own start (20 px in a panel, 30 px
+enlarged, 14 px in the mini player).
+- **The mini player has no footer and no menu:** its window has no kit root to open either in, and the card is 180 px tall. What
+  the footer switches in the app holds there. A failed translation says so in the app only.
+- **A pick that changes how words light up** (Highlight, guessed word timing) turns one look into the other over `normal`, on the
+  lines being sung (`Looks`, `sweep::blend`). It mixes the two looks' colours inside one drawing. Two drawings over each other
+  were tried first: letters both light alike came out bolder at every soft edge, a flash at the moment of the click.
+
+**Why:** the column had its own copy of the line search, the scrolling and the glide, and was missing word timing, readings,
+translations and the text size, each of which would have been written a second time.
+**Layouts:** the side panel, the now playing view, theater, the line under the cover, the mini player, the lyric editor's preview
+and the review page's player.
+**Binds:** a new thing the lyrics can show goes in `LyricsView` and reaches every place at once; ask `Place` only for what is
+around the lines. A new way for words to light up gets a `sweep::Show` for each moment, so `blend` can mix it.
+
+### D187. Lateness is the song's own, plus this computer's (2026-12-27)
+**Decision:** lyrics show later or earlier by two amounts added up: the nudge saved with a song's lyrics, which is about those
+lyrics, and one for every song, which is about how far the headphones or speakers lag (#974). `late` in `ui/lyrics.rs` is the
+sum and the only place a view asks. The one for every song grows with the playback speed, since a lag is real time.
+- **It stays on this computer** (`NATIVE_INTERNAL_KEYS`): another one has other speakers. Resetting the look leaves it.
+- **A click on a line plays from where the line is sung**, so only the song's own nudge counts there. A saved lyric file, the
+  lyric editor's taps (which have their own tap offset) and karaoke's mix know nothing of it either.
+- **One control for both** (`lyrics/timing.rs`): a tenth of a second a step, and the value is a field for anything finer.
+**Layouts:** every one that shows lyrics; set from the footer's display popover and Settings, Playback.
+**Binds:** anything new that follows the singing takes its time from `late`, never from `offset_ms` alone, and keeps it in what it
+compares before a redraw: it moves when only the speed does.
+
+### D188. The first of two versions to go live wins, and the other's author is told (2026-12-27)
+**Decision:** when two people send the same new song, approving one still closes the other, with no penalty. What changed is that
+nobody finds out by accident: the reviewer sees "2 versions waiting" on both rows and a line above the lyrics before deciding,
+and the author whose version was closed is told in the editor, with their own version one click away, to send as an edit of the
+live one. The service names it (`my_stale` in a song's state, `stale` in the account's list, `versions` in the queue).
+- **Every field may be missing:** an older service sends none of them, and the app then counts what it has in the queue and says
+  nothing it does not know.
+- **Nothing merges two versions by itself:** whose timing is right is a reviewer's call, and an edit is how to improve a live one.
+**Binds:** a closed revision is "turned down" only when a reviewer turned it down. Ask `stale` first, in any new list of them.
+
+### D195. Betas have a list of their own, for who switched them on (2026-12-27, maintainer)
+Refines D86 and D142, whose one channel gave every copy every version.
+**Decision:** a beta goes to `beta.json` on the `native` prerelease, a stable release to `latest.json` as before. Settings, About has
+Beta versions, off by default: a copy with it on reads both files and takes the newer version, so the stable release a beta led to
+replaces it by itself. Turned off, it keeps the version it has until a stable one passes it. A list of betas that can't be read never
+holds a stable release back.
+**Why:** since 2.0.0 this is everyone's app, so a beta on the one list would have reached every user with no way back. 2.0.0 knows
+`latest.json` alone, which is why that file is the one that stays free of betas. The switch keeps the Tauri app's key (`update_channel`), so
+whoever wanted betas there gets them here.
+**Binds:** `scripts/channel.sh` picks the file from the version. Nothing else writes either.
+
+### D196. A touchpad's page runs on after a flick on Linux, with GTK's numbers (2026-12-27, a tester's report)
+**Decision:** Windows and macOS keep sending scroll steps after two fingers leave the touchpad; Linux only says that they left. The Wayland
+client passes that on as a scroll of nothing (`Ended`; `Started` for fingers put down and resting), X11 already sends a zero scroll for it,
+and `motion::smooth_wheel` makes the steps: the speed of the last 150 ms, slowing with GTK's friction of 4. Any scroll, press, key, resting
+fingers or pointer move past 10 px stops it, and a left press that stops a page still moving is spent on that. None of it under reduced motion.
+**Why there:** it is the wheel's own glide with a longer time constant (a page slowing by friction covers its speed over the friction), so it
+needs no second clock and every scroller takes it unchanged.
+**Speed:** Wayland's touchpad distance stays at GPUI's three times. GTK itself uses 2.5 and WebKitGTK, the Tauri app's, about 4.
+**Binds:** the steps carry `ScrollSource::Touch`, so whatever uses the wheel for something other than scrolling (the volume, the
+equalizer's band width) must ignore that source, or a flick runs the volume up.
+**Left out:** flicks one after another do not add up as they do in GTK.
+
+### D197. The main window opens where it was, from one saved place (2026-12-27, #1055)
+**Decision:** `ui/place.rs` keeps the main window's size, spot, screen and whether it was maximized in the `native_window` setting: half
+a second after it last moved, when it closes into the tray or gives way to the mini player, and on quit. Every way the window opens reads
+that one row (`place::opening`), so nothing passes bounds around.
+**The screen goes with the spot:** macOS counts a window's spot from its own screen's corner and Windows needs to be told the screen, or the
+window falls back to the main one. Without it a window on a second screen also came back from the tray on the first.
+**When it can't:** a window whose middle is on no screen any more opens centered on the main one (#459); one too big for its screen is shrunk to it
+(#984). One whose own screen moved opens in the middle of that screen. A fullscreen window comes back as it was before. Wayland tells no window its
+spot, so there it is the size and the maximized state.
+**Without the shadow (Wayland):** the size kept is the window's own (`inner_window_bounds`), and the vendored Linux backend puts the shadow the app
+draws on top of the size a window opens at (`LIMUSIC` in `wayland/window.rs`). With the shadow counted, the window grew by 40 px a launch on one
+desktop or shrank by it on the other.
+**X11 has to be told:** a window manager puts a window where it likes unless the spot is marked as chosen. The vendored Linux backend marks it for a
+window opened with a `display_id`, so pass one only for a spot the user picked (the mini player does too). A maximized window is asked for again
+once it is up: X11 passes over the first one. The spot is asked of the server when it reports a change itself: that one counts from the frame's corner.
+**Machine-local:** a backup leaves it out (`NATIVE_INTERNAL_KEYS`). The Tauri app's `.window-state.json` is not read: its numbers are in other units, and it
+is one drag to set again.
+
+### D198. What moves by itself steps once a frame, never on a short timer (2026-12-27, #1057)
+**Decision:** the wheel's glide, a touchpad's flick on Linux, middle-click autoscroll, a dragged row pulling the list at its edge and the
+sleep timer's slider all step in `motion::each_frame`: a callback at the start of every frame of their window, before it draws, with the
+seconds since the last one.
+**Why:** they ran on timers of 8 and 16 ms. Windows rounds a timer up to its own tick of 15.6 ms, so there the wheel moved the page 64
+times a second on any screen, and at 120 Hz every other frame showed nothing new (a user measured it: 16 ms between moves, 8.3 ms with
+steps on the frame). Elsewhere an 8 ms clock beside a 60, 144 or 165 Hz screen gives one frame two steps and the next one none.
+**At a list's end** nothing is drawn, and a glide still has to run out. `on_next_frame` asks the system for a frame by itself, drawn or
+not, so the timer that was there for this is not needed.
+**A window that closes** takes its callbacks along: state kept outside it (the wheel's `GLIDE`) starts over when another window's comes, under a new number, so a callback still waiting in the first window stops instead of stepping twice.
+**Still on timers:** what is slower than a frame on purpose (the seek fill, Home's light, the wave, the marquee: D58, D102).
+
+### D199. What moves while a song plays shares the seek bar's frames (2026-12-27, #1056)
+**Decision:** the seek bar's clock is the only one that asks for frames while a song plays and nothing is touched. At each step it emits
+`model::Beat`; Home's light moves on that, and mpv's position tick takes a step's place where it used to add a frame. Material You's wave
+does the same with its own 24 a second. Distances that decide when the next frame is due (the seek fill, the scrolling title) count in the
+layout's pixels, not the screen's. The window's background is painted once: the shell paints its own only where it differs from the kit's root.
+**Why:** every frame repaints the whole window on the GPU. Three clocks that knew nothing of each other (the fill 10 a second, the light 10, the
+ticks 4) drew at different moments. A user's Intel HD 620 at 2x sat at 65% busy, one frame taking it about 26 ms. At 2x a quarter of a *screen*
+pixel also came twice as soon, for frames four times the size. Measured offline on the window's own commits, playing on Home, nothing touched:
+
+| Frames a second | 2.0.1 | Now |
+|---|---|---|
+| Default theme, 1x and 2x | 23.0 | 11.1 |
+| Material You, 2x | 36.9 | 24.6 |
+| Player view, 2x, a long title scrolling in the bar | 39.8 | 26.3 |
+| Nothing playing | 0 | 0 |
+
+One of those frames took the GPU 3.8 ms at 2800x1920 and takes 3.0 with the second background gone, which was 1.0 of the 3.6 windows' worth of
+pixels it painted.
+**Refines** D72 (the fill's step), D58 (the light's own tick) and D102 (a marquee steps by a layout pixel).
+**Binds:** something new that moves slowly while music plays subscribes to `Beat` and starts no timer of its own. A page or panel that covers the
+window paints no background the root has already painted.
+**Left:** a frame still repaints everything. Redrawing only what changed would take a change to the renderer.
+
+### D200. The sidebar keeps an order of the listener's own, one per list (2026-12-27, D#1059, D#1003)
+**Decision:** a playlist, a folder, a card in a folder or a pin is dragged between two rows and stays there. It is a sort like the
+others, My order, and the first drag switches to it by itself, starting from what was on screen. Picking another sort keeps the order for
+later. Each list has its own (`native_sidebar_own`: the playlists, the pins, each folder's cards, the folders in each folder), so
+moving one thing never disturbs another list. What is new since leads its list.
+- **A folder's row takes two things:** its middle files the card in it, its top and bottom quarter put a folder beside it. An open folder
+  only has its top end, since what is under it is its own first row.
+- **Move up and Move down** are in the menus while My order is on (always for a pin): there is no dragging by pen or finger, nor by keyboard.
+- **Left out:** the albums and artists, which are what YouTube says is in the library, and the Library page, whose grid is sorted by kind.
+**Binds:** a new list in the sidebar that can be ordered takes a key in `own.rs` and goes through `arrange`, `spot` and `put`.
+
+### D201. The player bar docks, if the listener wants it (2026-12-27, D#1046)
+Beside D72 and D80, which stay the default.
+**Decision:** Docked player bar in Settings, Appearance: the bar is the window's last row, edge to edge, with a rule over it in place of the
+round corners and the shadow, and the page, the sidebar and the panels end above it. It is the same view with the same controls: only where it
+sits and its outline change. Asked for since the move from the Tauri app by people who want nothing over the page.
+- **One flag, read where the layout is** (`bar::docked`, like the folded sidebar's): `bar_h()` is the room under a page's last row, `foot(cx)`
+  what floats on a page rises by, `under_card` what a column keeps free. Docked they are a little air, 0 and 0. `window_foot(cx)` is for what
+  is placed against the window (toasts, the update banner), where the docked bar still counts, and `bar::docked_h()` for a height worked out from
+  the window's.
+- **Theater and the mini player** have rows of their own and are the same either way.
+**Binds:** nothing measures the bar by hand. A page takes `bar_h()`, never a number.
+
+### D202. A private session is one switch over everything that remembers a song (2026-12-27, D#1052)
+**Decision:** while it is on, what plays is kept nowhere and told to no one: YouTube's history and its watch time, the listens on this computer
+(Stats, On Repeat, what linked devices share), Recently played, recent searches, Last.fm, ListenBrainz and Discord. One switch rather than
+one per service, in the account menu and Settings, General. It stays on until it is turned off, across restarts, so an icon in the top bar says
+so the whole time, outside what Customize layout can remove, and turns it off.
+- **The song playing as it starts or ends stays out whole.** Part of it was private, and half a play is still a play.
+- **Not in a backup** (`private_session` is in neither list): a restore could turn it on unseen.
+- **Listen Together is not part of it:** a room is joined to be heard.
+**Binds:** anything new that writes down or sends what plays asks `Db::private_session` first.

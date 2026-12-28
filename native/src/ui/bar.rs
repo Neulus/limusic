@@ -7,8 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     div, prelude::*, px, relative, size, Anchor, AnyView, ClickEvent, Context, ElementId, Entity,
-    FontWeight, Hsla, Keystroke, MouseButton, Pixels, ScrollEvent, ScrollSource, Task,
-    Transformation, Window,
+    FontWeight, Hsla, MouseButton, Pixels, ScrollEvent, ScrollSource, Task, Transformation, Window,
 };
 use gpui_base::Easing;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -17,7 +16,6 @@ use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _};
 use gpui_component::slider::{SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _};
-use innertube::SongItem;
 use limusic_core::rt;
 use limusic_core::state::{AppState, RepeatMode};
 
@@ -42,6 +40,11 @@ pub struct PlayerBar {
     /// The volume's thumb is held: changes leave it alone until it is let go, or they would pull
     /// it back to the saved volume.
     pub(super) volume_held: bool,
+    /// The volume's standing slider, over the speaker of a bar too narrow for a flat one: up or
+    /// not, what will change that shortly, and where it and the speaker are.
+    level_open: bool,
+    level_task: Option<gpui::Task<()>>,
+    level_at: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
     /// Wheel travel over the volume not yet turned into a step.
     wheel: Pixels,
     /// The title and artist lines' scrolls, each keeping its own box width and place in a pass.
@@ -51,7 +54,33 @@ pub struct PlayerBar {
     karaoke_dot: super::karaoke::Dot,
 }
 
-/// The card: its height, the air left above it in [`super::BAR_H`], and its margin from the
+thread_local! {
+    /// The bar sits in its own row at the window's foot instead of floating over the page (D201).
+    /// Whole pages and panels leave room for it, so it is read where the layout is, like the
+    /// folded sidebar.
+    static DOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub(super) const DOCKED_KEY: &str = "native_bar_docked";
+
+pub(super) fn docked() -> bool {
+    DOCKED.get()
+}
+
+pub(super) fn dock(on: bool) {
+    DOCKED.set(on);
+}
+
+/// What the docked bar's row takes off the window's height, for what is measured against the
+/// window rather than the page.
+pub(super) fn docked_h() -> f32 {
+    if docked() {
+        CARD_H
+    } else {
+        0.
+    }
+}
+
+/// The card: its height, the air left above it in [`super::bar_h`], and its margin from the
 /// window's foot (and from its sides when it spans the window).
 pub(super) const CARD_H: f32 = 68.;
 pub(super) const CARD_TOP: f32 = 8.;
@@ -67,6 +96,8 @@ const HEART_W: f32 = 860.;
 const SAVE_W: f32 = 1000.;
 /// The cover's side: the card's height less 12 px above and below.
 const COVER: f32 = CARD_H - 24.;
+/// The air between the speaker and the volume's standing slider.
+const LEVEL_GAP: f32 = 8.;
 /// The play button, the views' chips and the buttons by the title.
 const PLAY: f32 = 32.;
 const CHIP: f32 = 28.;
@@ -102,8 +133,11 @@ pub(super) fn card_box(w: f32, beside: f32) -> (f32, f32, bool) {
     (((w - width) / 2.).round(), width, false)
 }
 
-/// [`card_box`] for the window and the columns now open.
+/// [`card_box`] for the window and the columns now open; docked, the window's whole width.
 pub(super) fn card_now(window: &Window, cx: &gpui::App) -> (f32, f32, bool) {
+    if docked() {
+        return (0., f32::from(window.viewport_size().width), true);
+    }
     let beside = super::now::beside(cx.global::<nav::Ui>().panels.read(cx), window);
     card_box(f32::from(window.viewport_size().width), beside)
 }
@@ -138,12 +172,15 @@ fn episode_keeps(card_w: f32) -> (bool, bool) {
 }
 
 /// The room a panel or column from `x0` to `x1` leaves at its foot so nothing in it ends under
-/// the card: [`super::BAR_H`] where the card is over it, else none. Its background still runs to
-/// the window's foot, under the card.
+/// the card: [`super::bar_h`] where the card is over it, else none. Its background still runs to
+/// the window's foot, under the card. Docked, the bar is over nothing.
 pub(super) fn under_card(x0: f32, x1: f32, window: &Window, cx: &gpui::App) -> f32 {
+    if docked() {
+        return 0.;
+    }
     let (x, w, _) = card_now(window, cx);
     if x < x1 && x + w > x0 {
-        super::BAR_H
+        super::bar_h()
     } else {
         0.
     }
@@ -171,6 +208,12 @@ pub(super) fn wheel_volume(
         let st = st.clone();
         rt::spawn_blocking(move || st.change_volume(|v| v + step));
     }
+}
+
+/// The whole notches the wheel has turned with `ev`, up counting up, for a surface that steps by them.
+pub(super) fn wheel_steps(acc: &mut Pixels, ev: &ScrollEvent, window: &Window) -> i64 {
+    let line_height = window.line_height();
+    notches(acc, wheel_travel(ev, line_height), line_height * NOTCH_LINES)
 }
 
 /// The travel a wheel event carries: its vertical distance, or the horizontal one when Shift has
@@ -227,17 +270,6 @@ pub(super) fn repeat_step(repeat: &str) -> (&'static str, RepeatMode, String) {
     }
 }
 
-/// The artist line as it is drawn: the runs' own text, or `song.artists` when nothing links. The
-/// scroll measures this, so the copy it carries behind lines up with the first.
-fn artist_text(song: &SongItem) -> String {
-    let runs = &song.artist_runs;
-    if runs.iter().any(|r| r.id.is_some()) {
-        runs.iter().map(|r| r.text.as_str()).collect()
-    } else {
-        song.artists.clone()
-    }
-}
-
 /// Whole notches in `acc` once `delta` is added, taken out of it. Rounded, not cut: the smooth
 /// wheel hands a notch over as small steps whose sum can land a hair under it, and cutting left
 /// almost a notch behind, so every turn back the other way was eaten by it. Rounded, a notch counts
@@ -291,7 +323,7 @@ impl PlayerBar {
             }
         })
         .detach();
-        cx.subscribe(&volume, |this, _, ev: &SliderEvent, cx| match ev {
+        cx.subscribe_in(&volume, window, |this, _, ev: &SliderEvent, window, cx| match ev {
             // Heard while dragging, saved and announced on release (`change_volume`).
             SliderEvent::Change(v) => {
                 this.volume_held = true;
@@ -300,6 +332,8 @@ impl PlayerBar {
             }
             SliderEvent::Release(v) => {
                 this.volume_held = false;
+                // Let go outside the standing slider: it goes, as the hover it lost went long ago.
+                this.level_soon(false, window, cx);
                 cx.notify();
                 let v = v.start() as i64;
                 // The level let go at, until the `volume` event confirms it.
@@ -320,6 +354,9 @@ impl PlayerBar {
             seek_row,
             volume,
             volume_held: false,
+            level_open: false,
+            level_task: None,
+            level_at: Default::default(),
             wheel: px(0.),
             title: Scroll::default(),
             artist: Scroll::default(),
@@ -338,6 +375,76 @@ impl PlayerBar {
         }
         cx.stop_propagation();
         wheel_volume(&mut self.wheel, ev, &self.state, window);
+    }
+
+    /// Bring the standing volume slider up once the pointer rests on the speaker, or take it away
+    /// once it has left both.
+    fn level_soon(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let wait = std::time::Duration::from_millis(if open { 100 } else { 250 });
+        self.level_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update_in(cx, |this, window, cx| {
+                // A drag drops every hover, so where the pointer is decides, not what it left.
+                let used =
+                    this.volume_held || this.level_at.get().contains(&window.mouse_position());
+                if this.level_open != open && (open || !used) {
+                    this.level_open = open;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// The standing slider's panel over the speaker, `t` of the way in.
+    fn level_panel(&self, volume: i64, t: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (pop, border, muted) = (theme.popover, theme.border, theme.muted_foreground);
+        let at = self.level_at.clone();
+        gpui::deferred(
+            div()
+                .id("volume-tall")
+                .occlude()
+                .absolute()
+                .bottom_full()
+                .left(px(-6.))
+                .mb(px(LEVEL_GAP))
+                .w(px(44.))
+                .py_2()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .rounded(theme::radius_xl())
+                .border_1()
+                .border_color(border)
+                .bg(pop)
+                .shadow_lg()
+                .opacity(t)
+                .on_hover(cx.listener(|this, on: &bool, window, cx| {
+                    if !on {
+                        this.level_soon(false, window, cx)
+                    }
+                }))
+                .on_scroll(cx.listener(Self::on_wheel))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    gpui::canvas(
+                        // The speaker and the gap over it count too: the pointer crosses them.
+                        move |b, _, _| {
+                            at.set(gpui::Bounds {
+                                size: gpui::size(b.size.width, b.size.height + px(LEVEL_GAP + 32.)),
+                                ..b
+                            })
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(div().text_xs().text_color(muted).child(format!("{volume}%")))
+                .child(div().h(px(104.)).py(px(6.)).child(range_tall(&self.volume, cx))),
+        )
     }
 
     /// Change the panels from a button.
@@ -378,7 +485,8 @@ fn bare(
 
 /// `el` with a tooltip saying what it does and, beside the words, the key that does it from
 /// anywhere (`keys` in GPUI's form, `secondary` being ⌘ on macOS and Ctrl elsewhere), drawn as the
-/// kit's key chip: the shortcuts are found where they are used (D72).
+/// kit's key chip: the shortcuts are found where they are used (D72). `keys` names the shortcut by
+/// the keys it comes with; the chip shows the ones the user gave it (`keys::current`).
 pub(super) fn hint(
     id: &'static str,
     label: String,
@@ -387,7 +495,7 @@ pub(super) fn hint(
 ) -> gpui::Stateful<gpui::Div> {
     div().id(id).flex_none().child(el).tooltip(move |window, cx| {
         Tooltip::new(label.clone())
-            .key_binding(keys.and_then(|k| Keystroke::parse(k).ok()).map(Kbd::new))
+            .key_binding(keys.and_then(|k| super::keys::current(k, cx)).map(Kbd::new))
             .build(window, cx)
     })
 }
@@ -514,7 +622,6 @@ impl SeekRow {
         // seek made elsewhere while paused moves the fill only through them.
         let follow = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.steer(window, cx);
-            this.coast(window, cx);
             cx.notify();
         };
         cx.observe_in(&playback, window, move |this, _, window, cx| follow(this, window, cx))
@@ -551,26 +658,42 @@ impl SeekRow {
         SeekRow { state, playback, seek, seeking: false, hovered: false, coast: None, wave }
     }
 
-    /// Runs the fill's clock while the song plays and has a length, and stops it otherwise: a
-    /// paused bar asks for no frames.
+    /// Puts the seek where the song is and runs the fill's clock on from here while it plays: a
+    /// position tick takes a step's place, not a frame between two. A paused bar asks for none.
+    /// A live station has no fill to move, only its [`Beat`](crate::model::Beat) to give.
     fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const LIVE: std::time::Duration = std::time::Duration::from_millis(100);
         let pb = self.playback.read(cx);
-        if !(pb.playing && pb.duration > 0. && !pb.live) || theme::extra(cx).material {
-            self.coast = None;
-        } else if self.coast.is_none() {
-            self.coast = Some(cx.spawn_in(window, async move |this, cx| loop {
-                let Ok(wait) = this.update_in(cx, |this, window, cx| this.coast(window, cx)) else {
-                    break;
-                };
-                cx.background_executor().timer(wait).await;
-            }));
+        let fills = pb.duration > 0. && !pb.live;
+        let runs = pb.playing && !theme::extra(cx).material;
+        let mut wait = self.coast(window, cx);
+        if !fills {
+            wait = LIVE;
         }
+        self.coast = runs.then(|| {
+            cx.spawn_in(window, async move |this, cx| loop {
+                cx.background_executor().timer(wait).await;
+                let step = this.update_in(cx, |this, window, cx| {
+                    this.playback.update(cx, |_, cx| cx.emit(crate::model::Beat));
+                    if fills {
+                        this.coast(window, cx)
+                    } else {
+                        LIVE
+                    }
+                });
+                match step {
+                    Ok(next) => wait = next,
+                    Err(_) => break,
+                }
+            })
+        });
     }
 
     /// Puts the seek where the song is now (not while its thumb is held), and says how soon the
     /// fill moves by a quarter of a pixel (the range paints part pixels), and at least ten times a
     /// second: on a long song in the narrow bar a quarter pixel took 0.2 s, and the part pixel
-    /// visibly stepped. Never more than 30 times a second.
+    /// visibly stepped. Never more than 30 times a second. A pixel of the layout, not of the
+    /// screen: at 2x the same bar asked for twice the frames, each four times the size (#1056).
     fn coast(&mut self, window: &mut Window, cx: &mut Context<Self>) -> std::time::Duration {
         let pb = self.playback.read(cx);
         let (secs, dur, speed) = (coasted(pb), pb.duration, pb.speed.max(0.01));
@@ -582,8 +705,7 @@ impl SeekRow {
                 }
             });
         }
-        let quarters =
-            f32::from(self.seek.read(cx).bounds().size.width).max(1.) * window.scale_factor() * 4.;
+        let quarters = f32::from(self.seek.read(cx).bounds().size.width).max(1.) * 4.;
         std::time::Duration::from_secs_f64((dur / speed / quarters as f64).clamp(1. / 30., 0.1))
     }
 }
@@ -617,11 +739,11 @@ impl Render for SeekRow {
             // Fixed slots for the times, or the bar twitches as the position ticks.
             .child(div().flex_none().min_w(px(40.)).text_right().child(clock(shown)))
             .child(if theme::extra(cx).material {
-                AnyView::from(self.wave.clone())
-                    .cached(gpui::StyleRefinement::default().flex_1().min_w_0().h(px(16.)))
-                    .into_any_element()
+                let wave = AnyView::from(self.wave.clone())
+                    .cached(gpui::StyleRefinement::default().flex_1().min_w_0().h(px(16.)));
+                super::chapters::titled(wave.into_any_element(), cx)
             } else {
-                range_in("seek", &self.seek, !can_seek, self.seeking, thumb, None, cx)
+                super::chapters::seek("seek", &self.seek, !can_seek, self.seeking, thumb, None, cx)
             })
             .child(div().flex_none().min_w(px(40.)).child(clock(duration)))
     }
@@ -638,6 +760,7 @@ impl Render for PlayerBar {
         let (fg, muted, danger) = (theme.foreground, theme.muted_foreground, theme.danger);
         let (primary, on_primary, wash) =
             (theme.primary, theme.primary_foreground, theme.muted.opacity(0.6));
+        let border = theme.border;
         let card = Hsla { a: 1., ..theme::extra(cx).card };
         let pb = self.playback.read(cx);
         let q = self.queue.read(cx);
@@ -1130,8 +1253,21 @@ impl Render for PlayerBar {
             1..50 => "VolumeLowIcon",
             _ => "VolumeHighIcon",
         };
+        // No room for the flat slider: it stands up over the speaker, under the pointer (the wheel
+        // and the click to mute stay).
+        let tall = slider.is_none().then(|| {
+            let (ease, open) = (motion::enter(cx), self.level_open);
+            motion::follow("volume-tall", open, motion::HOVER, ease, false, window, cx)
+        });
+        let panel = tall.filter(|t| *t > 0.).map(|t| self.level_panel(volume, t, cx));
+        let mute = bare("mute", speaker, 18., fg, cx, move |_, _, _| toggle_mute(&st));
         let volume_group = div()
             .id("volume")
+            .when(tall.is_some(), |d| {
+                d.on_hover(
+                    cx.listener(|this, on: &bool, window, cx| this.level_soon(*on, window, cx)),
+                )
+            })
             .group("vol")
             .relative()
             .flex()
@@ -1142,7 +1278,7 @@ impl Render for PlayerBar {
             // The level while the slider is in use (#609), out of the flow left of the speaker.
             // shortcut: Latin digits, while the web formats them in the locale's; upgrade when a
             // number formatter lands in i18n.rs.
-            .child(
+            .children(slider.map(|_| {
                 div()
                     // An id, or GPUI keeps no hover state for it and never redraws on the group's.
                     .id("volume-level")
@@ -1157,14 +1293,20 @@ impl Render for PlayerBar {
                     // Held as well as hovered: GPUI drops group hover while a drag is on.
                     .text_color(if self.volume_held { muted } else { cx.theme().transparent })
                     .group_hover("vol", move |s| s.text_color(muted))
-                    .child(format!("{volume}\u{a0}%")),
-            )
-            .child(hint(
-                "mute",
-                t(if volume == 0 { "player.unmute" } else { "player.mute" }),
-                Some(MUTE_KEYS),
-                bare("mute", speaker, 18., fg, cx, move |_, _, _| toggle_mute(&st)),
-            ))
+                    .child(format!("{volume}\u{a0}%"))
+            }))
+            // Its words would land on the standing slider.
+            .child(match tall {
+                Some(_) => mute.into_any_element(),
+                None => hint(
+                    "mute",
+                    t(if volume == 0 { "player.unmute" } else { "player.mute" }),
+                    Some(MUTE_KEYS),
+                    mute,
+                )
+                .into_any_element(),
+            })
+            .children(panel)
             .when_some(slider, |d, w| {
                 d.child(div().w(px(w)).flex().child(range(
                     "volume",
@@ -1282,31 +1424,38 @@ impl Render for PlayerBar {
             .items_center()
             .gap_4()
             .px_3()
-            // Material You's bar (`[data-player-bar]`, D130): 24px round, no edge.
-            .map(|d| match theme::extra(cx).material {
-                true => d.rounded(px(24.)).border_1().border_color(gpui::transparent_black()),
-                false => {
+            // Docked, it is a row of the window with a rule over it. Material You's bar
+            // (`[data-player-bar]`, D130): 24px round, no edge.
+            .map(|d| match (docked(), theme::extra(cx).material) {
+                (true, true) => d,
+                (true, false) => d.border_t_1().border_color(border),
+                (false, true) => {
+                    d.rounded(px(24.)).border_1().border_color(gpui::transparent_black())
+                }
+                (false, false) => {
                     d.rounded(theme::radius_2xl()).border_1().border_color(primary.opacity(EDGE))
                 }
             })
             .bg(card)
-            .shadow(vec![
-                gpui::BoxShadow {
-                    color: gpui::black().opacity(0.16),
-                    offset: gpui::point(px(0.), px(2.)),
-                    blur_radius: px(4.),
-                    spread_radius: px(0.),
-                    inset: false,
-                },
-                gpui::BoxShadow {
-                    color: gpui::black().opacity(0.4),
-                    offset: gpui::point(px(0.), px(12.)),
-                    blur_radius: px(32.),
-                    spread_radius: px(0.),
-                    inset: false,
-                },
-            ])
-            .map(|d| super::fork::glass::capsule(d, cx)) // Fork: Liquid Glass's capsule
+            .when(!docked(), |d| {
+                d.shadow(vec![
+                    gpui::BoxShadow {
+                        color: gpui::black().opacity(0.16),
+                        offset: gpui::point(px(0.), px(2.)),
+                        blur_radius: px(4.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                    gpui::BoxShadow {
+                        color: gpui::black().opacity(0.4),
+                        offset: gpui::point(px(0.), px(12.)),
+                        blur_radius: px(32.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                ])
+                .map(|d| super::fork::glass::capsule(d, cx)) // Fork: Liquid Glass's capsule
+            })
             .when(empty_click, |d| d.on_click(self.panels(|p| p.set_player(!p.player))))
             .child(track)
             .child(center)

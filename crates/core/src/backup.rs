@@ -56,7 +56,7 @@ pub fn webkit_storage(file: &Path, keys: &[&str]) -> rusqlite::Result<BTreeMap<S
 /// `queue_position`) never cross into the webview: they'd otherwise ship the login credential to
 /// the renderer on every open, and the webview can't overwrite them either. Every one of them but
 /// those in `CONNECTION_KEYS` and `LOCAL_ONLY_KEYS` is a preference a backup carries.
-pub const UI_SETTINGS: [&str; 35] = [
+pub const UI_SETTINGS: [&str; 36] = [
     "volume",
     "proxy",
     "quality",
@@ -90,6 +90,7 @@ pub const UI_SETTINGS: [&str; 35] = [
     "lastfm_config",
     "crossfade",
     "crossfade_secs",
+    "crossfade_manual",
     "locale",
     "menubar_title", // Fork
 ];
@@ -98,7 +99,7 @@ pub const UI_SETTINGS: [&str; 35] = [
 /// carried as `SettingsPart::native`. An allow list like the rest, so a row it adds later is
 /// neither carried nor deleted until it is named here; `native/` has a test that fails on any
 /// `native_` key named in neither this list nor `NATIVE_INTERNAL_KEYS`.
-pub const NATIVE_KEYS: [&str; 75] = [
+pub const NATIVE_KEYS: [&str; 79] = [
     "native_ai_filter",
     "native_ai_marked",
     "native_ai_allowed",
@@ -110,6 +111,7 @@ pub const NATIVE_KEYS: [&str; 75] = [
     "native_font_sans",
     "native_font_heading",
     "native_artwork_accent",
+    "native_wallpaper_palette",
     "native_tabbed_player",
     "native_classic_player",
     "native_player_album",
@@ -137,9 +139,11 @@ pub const NATIVE_KEYS: [&str; 75] = [
     "native_new_playlist_where",
     "native_effect_presets",
     "native_lt_name",
+    "native_bar_docked",
     "native_sidebar_folded",
     "native_sidebar_pins",
     "native_sidebar_sort",
+    "native_sidebar_own",
     "native_sidebar_shut",
     "native_hide_liked",
     "native_hide_on_repeat",
@@ -166,6 +170,7 @@ pub const NATIVE_KEYS: [&str; 75] = [
     "native_mini_position",
     "native_hotkeys",
     "native_hotkey_osd",
+    "native_app_keys",
     "native_zoom",
     "native_home",
     "native_skip_back",
@@ -183,7 +188,7 @@ pub const NATIVE_KEYS: [&str; 75] = [
 /// whether it ran well enough here to retire the classic app (Windows), when it took over the
 /// Tauri app's look on this profile (D120), when the AI filter last checked its lists, and which
 /// picked app icon this computer's shortcuts were given.
-pub const NATIVE_INTERNAL_KEYS: [&str; 15] = [
+pub const NATIVE_INTERNAL_KEYS: [&str; 17] = [
     "native_ai_checked_at",
     "native_front",
     "native_exe",
@@ -196,9 +201,12 @@ pub const NATIVE_INTERNAL_KEYS: [&str; 15] = [
     "native_mood_art",
     "native_last_version",
     "native_audio_device",
+    // How far these speakers lag.
+    "native_lyrics_delay",
     "native_classic_carried",
     "native_classic_lyrics_carried",
     "native_app_icon_worn",
+    "native_window",
 ];
 
 /// The five things the dialog offers, in its order. These strings cross the Tauri boundary, so the
@@ -208,7 +216,7 @@ pub const KINDS: [&str; 5] = ["settings", "playlists", "history", "connections",
 /// Settings rows that are a preference but that only Rust writes, so `UI_SETTINGS` does not name
 /// them: the Shortcuts, the blocked artists, the local folders, where the mini player sits, the
 /// Listen Together options, the equalizer and its presets, and the karaoke setup.
-const PREFERENCE_KEYS: [&str; 13] = [
+const PREFERENCE_KEYS: [&str; 14] = [
     "global_hotkeys",
     "equalizer",
     "equalizer_presets",
@@ -219,6 +227,7 @@ const PREFERENCE_KEYS: [&str; 13] = [
     "karaoke_model",
     "karaoke_device",
     "karaoke_cache_limit_mb",
+    crate::state::KARAOKE_VOCALS,
     "lt_auto_admit",
     "lt_guest_control",
     crate::listentogether::ALWAYS_HOST_KEY,

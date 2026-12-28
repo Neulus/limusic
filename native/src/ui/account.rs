@@ -19,7 +19,7 @@ use limusic_core::state::SignInOutcome;
 use serde_json::Value;
 
 use super::widgets::{button, ghost, icon, thumb};
-use super::{motion, nav, toast};
+use super::{motion, nav, toast, topbar};
 use crate::i18n::{t, tf};
 use crate::signin::{self, Look, Window as Ended};
 use crate::theme;
@@ -72,7 +72,7 @@ pub(super) fn entity(cx: &App) -> Entity<Account> {
     account(cx)
 }
 
-fn account(cx: &App) -> Entity<Account> {
+pub(super) fn account(cx: &App) -> Entity<Account> {
     cx.global::<Handle>().0.clone()
 }
 
@@ -460,7 +460,17 @@ fn menu(_window: &mut Window, cx: &App) -> AnyElement {
             )));
         }
     }
-    body.into_any_element()
+    let private = topbar::private(cx);
+    body.child(div().mt_2().child(action(
+        "account-private",
+        "IncognitoIcon",
+        t(if private { "private.end" } else { "private.start" }),
+        move |_, cx| {
+            account(cx).update(cx, |a, cx| a.close_menu(cx));
+            topbar::switch_private(!private, cx)
+        },
+    )))
+    .into_any_element()
 }
 
 /// A saved account: click to switch to it, the cross to remove it.
@@ -788,8 +798,7 @@ impl Render for Channels {
         let list = match &self.identities {
             Identities::Loading => note(t("common.loading")).into_any_element(),
             Identities::Failed(e) => {
-                let msg =
-                    if toast::is_unreachable(e) { t("errors.unreachable") } else { e.clone() };
+                let msg = toast::words(e);
                 div()
                     .px_3()
                     .py_6()
@@ -901,7 +910,7 @@ impl CookieForm {
                         window.close_dialog(cx);
                         signed_in(Ok(outcome), window, cx);
                     }
-                    Ok(Err(e)) => this.error = Some(e),
+                    Ok(Err(e)) => this.error = Some(toast::words(&e)),
                     Err(_) => {}
                 }
             });
