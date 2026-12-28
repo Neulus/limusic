@@ -9,13 +9,20 @@ import { createInterface } from "node:readline";
 import { ModelsError, PI_AI_VERSION } from "@earendil-works/pi-ai";
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import packageJson from "../package.json" with { type: "json" };
-import { buildModels, getProvider, listModels, listProviders, resolveModel } from "./catalog.ts";
+import {
+  buildModels,
+  getProvider,
+  listClassifierProviders,
+  listModels,
+  listProviders,
+  resolveClassifier,
+  resolveModel,
+} from "./catalog.ts";
 import { deviceIdProvider } from "./device-id.ts";
 import { LoginManager } from "./login.ts";
 import {
   emit,
   flushAndExit,
-  optionalBoolean,
   optionalNumber,
   optionalString,
   parseRequest,
@@ -28,6 +35,7 @@ import {
 } from "./protocol.ts";
 import { FileCredentialStore } from "./store.ts";
 import { translate } from "./translate.ts";
+import { matchWords, requirePhrasedLines } from "./word-match.ts";
 
 const MAX_TRANSLATE_LINES = 2000;
 
@@ -61,6 +69,7 @@ const logins = new LoginManager(models, deviceIdProvider(dataDir));
 const handlers: Record<string, (params: Params) => unknown> = {
   hello: () => ({ version: packageJson.version, piAi: PI_AI_VERSION }),
   providers: () => listProviders(models),
+  classifier_providers: () => listClassifierProviders(models),
   models: (params) => listModels(models, requireString(params, "provider")),
   login: (params) =>
     logins.login(requireString(params, "provider"), requireString(params, "method"), requireString(params, "loginId")),
@@ -93,13 +102,17 @@ const handlers: Record<string, (params: Params) => unknown> = {
       title: optionalString(params, "title"),
       artist: optionalString(params, "artist"),
       lines,
-      wantPairs: optionalBoolean(params, "wantPairs"),
       reasoningEffort: optionalString(params, "reasoningEffort"),
       offset,
       onProgress: streamId
         ? (event) => emit("translate_progress", { streamId, ...event })
         : undefined,
     });
+  },
+  match_words: async (params) => {
+    const lines = requirePhrasedLines(params);
+    const model = await resolveClassifier(models, requireString(params, "provider"), optionalString(params, "model"));
+    return matchWords(models, model, lines);
   },
 };
 

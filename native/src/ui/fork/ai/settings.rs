@@ -10,8 +10,8 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _};
-use limusic_core::ai::config::AiConfig;
-use limusic_core::ai::translate::{AiModel, AiProvider};
+use limusic_core::ai::config::{AiConfig, WordMatcher};
+use limusic_core::ai::translate::{AiClassifierProvider, AiModel, AiProvider};
 use limusic_core::ai::AiRuntime;
 use limusic_core::state::AppState;
 
@@ -30,7 +30,33 @@ const TARGETS: [&str; 13] =
 const FOLLOW_APP: &str = ":app";
 const DEFAULT_MODEL: &str = ":default";
 const AUTO_REASONING: &str = ":auto";
+const NO_WORD_MATCHER: &str = ":none";
 const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+#[derive(Clone, Copy)]
+enum AccountRole {
+    Translation,
+    WordMatching,
+}
+
+struct AccountForm {
+    api_key: Entity<InputState>,
+    saving_key: bool,
+    signing_out: bool,
+}
+
+impl AccountForm {
+    fn new(window: &mut Window, cx: &mut Context<SettingsPage>) -> Self {
+        let api_key = cx.new(|cx| {
+            InputState::new(window, cx).masked(true).placeholder(ft("ai.api_key_placeholder"))
+        });
+        Self { api_key, saving_key: false, signing_out: false }
+    }
+
+    fn clear_key(&self, window: &mut Window, cx: &mut Context<SettingsPage>) {
+        self.api_key.update(cx, |s, cx| s.set_value("", window, cx));
+    }
+}
 
 pub struct SettingsPage {
     state: Arc<AppState>,
@@ -39,14 +65,14 @@ pub struct SettingsPage {
     checking: bool,
     since: Instant,
     providers: Vec<AiProvider>,
+    classifier_providers: Vec<AiClassifierProvider>,
     models: Vec<AiModel>,
     /// Whose models `models` are, so a slow answer for the previous provider is dropped.
     models_for: String,
     /// The sign-in under way, and for which provider.
     login: Option<(String, Entity<LoginPanel>)>,
-    api_key: Entity<InputState>,
-    saving_key: bool,
-    signing_out: bool,
+    translation_account: AccountForm,
+    word_matching_account: AccountForm,
     shared_url: Entity<InputState>,
     shared_token: Entity<InputState>,
     clearing: bool,
@@ -65,9 +91,8 @@ impl SettingsPage {
             h.config = config;
             cx.notify();
         });
-        let api_key = cx.new(|cx| {
-            InputState::new(window, cx).masked(true).placeholder(ft("ai.api_key_placeholder"))
-        });
+        let translation_account = AccountForm::new(window, cx);
+        let word_matching_account = AccountForm::new(window, cx);
         let shared_url = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(ft("ai.shared_url_placeholder"))
@@ -80,15 +105,20 @@ impl SettingsPage {
                 .default_value(token)
         });
         let mut subs = vec![cx.observe(&hub, |_, _, cx| cx.notify())];
-        subs.push(cx.subscribe_in(
-            &api_key,
-            window,
-            |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.save_api_key(window, cx),
-                _ => {}
-            },
-        ));
+        for (account, role) in [
+            (&translation_account, AccountRole::Translation),
+            (&word_matching_account, AccountRole::WordMatching),
+        ] {
+            subs.push(cx.subscribe_in(
+                &account.api_key,
+                window,
+                move |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.save_api_key(role, window, cx),
+                    _ => {}
+                },
+            ));
+        }
         for field in [&shared_url, &shared_token] {
             subs.push(cx.subscribe(field, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
                 InputEvent::Change => cx.notify(),
@@ -103,12 +133,12 @@ impl SettingsPage {
             checking: false,
             since: Instant::now(),
             providers: Vec::new(),
+            classifier_providers: Vec::new(),
             models: Vec::new(),
             models_for: String::new(),
             login: None,
-            api_key,
-            saving_key: false,
-            signing_out: false,
+            translation_account,
+            word_matching_account,
             shared_url,
             shared_token,
             clearing: false,
@@ -123,8 +153,30 @@ impl SettingsPage {
         self.hub.read(cx).config.clone()
     }
 
-    fn current<'a>(&'a self, cfg: &AiConfig) -> Option<&'a AiProvider> {
-        self.providers.iter().find(|p| p.id == cfg.provider)
+    fn provider_for(&self, role: AccountRole, cfg: &AiConfig) -> Option<&AiProvider> {
+        match role {
+            AccountRole::Translation => self.providers.iter().find(|p| p.id == cfg.provider),
+            AccountRole::WordMatching => self.classifier_provider(cfg).map(|c| &c.provider),
+        }
+    }
+
+    fn classifier_provider(&self, cfg: &AiConfig) -> Option<&AiClassifierProvider> {
+        let matcher = cfg.word_matcher.as_ref()?;
+        self.classifier_providers.iter().find(|c| c.provider.id == matcher.provider)
+    }
+
+    fn account(&self, role: AccountRole) -> &AccountForm {
+        match role {
+            AccountRole::Translation => &self.translation_account,
+            AccountRole::WordMatching => &self.word_matching_account,
+        }
+    }
+
+    fn account_mut(&mut self, role: AccountRole) -> &mut AccountForm {
+        match role {
+            AccountRole::Translation => &mut self.translation_account,
+            AccountRole::WordMatching => &mut self.word_matching_account,
+        }
     }
 
     fn check_runtime(&mut self, cx: &mut Context<Self>) {
@@ -153,19 +205,25 @@ impl SettingsPage {
     }
 
     fn load_providers(&mut self, cx: &mut Context<Self>) {
-        let job = limusic_core::rt::spawn(limusic_core::ai::providers());
+        let job = limusic_core::rt::spawn(async {
+            (limusic_core::ai::providers().await, limusic_core::ai::classifier_providers().await)
+        });
         cx.spawn(async move |this, cx| {
-            let got = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            let (chat, classifier) =
+                job.await.unwrap_or_else(|e| (Err(e.to_string()), Ok(Vec::new())));
             let _ = this.update(cx, |this, cx| {
-                match got {
-                    Ok(list) => {
-                        this.providers = list;
+                this.providers.clear();
+                this.classifier_providers.clear();
+                match (chat, classifier) {
+                    (Err(e), _) => toast::error(cx, e),
+                    (Ok(chat), classifier) => {
+                        this.providers = chat;
+                        match classifier {
+                            Ok(classifier) => this.classifier_providers = classifier,
+                            Err(e) => toast::error(cx, e),
+                        }
                         let provider = this.config(cx).provider;
                         this.load_models(provider, cx);
-                    }
-                    Err(e) => {
-                        this.providers.clear();
-                        toast::error(cx, e);
                     }
                 }
                 cx.notify();
@@ -203,8 +261,7 @@ impl SettingsPage {
         if id == self.config(cx).provider {
             return;
         }
-        self.login = None;
-        self.api_key.update(cx, |s, cx| s.set_value("", window, cx));
+        self.translation_account.clear_key(window, cx);
         save(
             |c| {
                 c.provider = id.clone();
@@ -212,12 +269,32 @@ impl SettingsPage {
             },
             cx,
         );
+        self.drop_unused_login(cx);
         self.load_models(id, cx);
     }
 
-    fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_word_matcher(&mut self, choice: String, window: &mut Window, cx: &mut Context<Self>) {
+        let provider = (choice != NO_WORD_MATCHER).then_some(choice);
+        if provider == self.config(cx).word_matcher.map(|m| m.provider) {
+            return;
+        }
+        self.word_matching_account.clear_key(window, cx);
+        save(
+            |c| c.word_matcher = provider.map(|provider| WordMatcher { provider, model: None }),
+            cx,
+        );
+        self.drop_unused_login(cx);
+    }
+
+    fn drop_unused_login(&mut self, cx: &App) {
         let cfg = self.config(cx);
-        let Some(p) = self.current(&cfg).cloned() else { return };
+        let matcher = cfg.word_matcher.map(|m| m.provider);
+        self.login.take_if(|(id, _)| *id != cfg.provider && Some(&*id) != matcher.as_ref());
+    }
+
+    fn sign_in(&mut self, role: AccountRole, window: &mut Window, cx: &mut Context<Self>) {
+        let cfg = self.config(cx);
+        let Some(p) = self.provider_for(role, &cfg).cloned() else { return };
         let id = p.id.clone();
         let panel = cx.new(|cx| LoginPanel::new(p, window, cx));
         self._subs.push(cx.subscribe(&panel, |this, _, ev: &Finished, cx| {
@@ -231,14 +308,14 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn save_api_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_api_key(&mut self, role: AccountRole, window: &mut Window, cx: &mut Context<Self>) {
         let cfg = self.config(cx);
-        let Some(p) = self.current(&cfg).cloned() else { return };
-        let key = self.api_key.read(cx).value().trim().to_owned();
-        if key.is_empty() || self.saving_key {
+        let Some(p) = self.provider_for(role, &cfg).cloned() else { return };
+        let key = self.account(role).api_key.read(cx).value().trim().to_owned();
+        if key.is_empty() || self.account(role).saving_key {
             return;
         }
-        self.saving_key = true;
+        self.account_mut(role).saving_key = true;
         cx.notify();
         let pid = p.id.clone();
         let job =
@@ -247,10 +324,10 @@ impl SettingsPage {
         cx.spawn_in(window, async move |this, cx| {
             let done = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update_in(cx, |this, window, cx| {
-                this.saving_key = false;
+                this.account_mut(role).saving_key = false;
                 match done {
                     Ok(()) => {
-                        this.api_key.update(cx, |s, cx| s.set_value("", window, cx));
+                        this.account(role).clear_key(window, cx);
                         toast::success(cx, ftf("ai.api_key_saved", &[("provider", &provider)]));
                         this.load_providers(cx);
                     }
@@ -262,17 +339,17 @@ impl SettingsPage {
         .detach();
     }
 
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
+    fn sign_out(&mut self, role: AccountRole, cx: &mut Context<Self>) {
         let cfg = self.config(cx);
-        let Some(p) = self.current(&cfg).cloned() else { return };
-        self.signing_out = true;
+        let Some(p) = self.provider_for(role, &cfg).cloned() else { return };
+        self.account_mut(role).signing_out = true;
         cx.notify();
         let pid = p.id.clone();
         let job = limusic_core::rt::spawn(async move { limusic_core::ai::logout(&pid).await });
         cx.spawn(async move |this, cx| {
             let done = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |this, cx| {
-                this.signing_out = false;
+                this.account_mut(role).signing_out = false;
                 match done {
                     Ok(()) => {
                         toast::success(cx, ftf("ai.signed_out", &[("provider", &p.name)]));
@@ -447,11 +524,148 @@ impl SettingsPage {
                     c.prefer_over_provider = v
                 }),
             ));
-            rows.push(Row::new(ft("ai.sync")).desc(ft("ai.sync_hint")).tall().control(
-                self.switch("ai-sync", cfg.sync_translations, |c, v| c.sync_translations = v),
-            ));
         }
         form::group(ft("ai.sections.translation"), rows, cx)
+    }
+
+    fn sync_group(&self, cfg: &AiConfig, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let mut rows = vec![Row::new(ft("ai.sync")).desc(ft("ai.sync_hint")).tall().control(
+            self.switch("ai-sync", cfg.sync_translations, |c, v| c.sync_translations = v),
+        )];
+        if cfg.sync_translations {
+            let mut choices = vec![Choice::new(NO_WORD_MATCHER, ft("ai.word_matcher_none"))];
+            choices.extend(self.classifier_providers.iter().map(|c| provider_choice(&c.provider)));
+            let current = cfg.word_matcher.as_ref().map_or(NO_WORD_MATCHER, |m| &m.provider);
+            let provider = self.select(
+                "ai-word-matcher",
+                choices,
+                current,
+                |this, v, window, cx| this.set_word_matcher(v, window, cx),
+                window,
+                cx,
+            );
+            rows.push(
+                Row::new(ft("ai.word_matcher"))
+                    .desc(ft("ai.word_matcher_hint"))
+                    .tall()
+                    .control(provider),
+            );
+            if let Some(classifier) = self.classifier_provider(cfg) {
+                if classifier.provider.id != cfg.provider {
+                    rows.push(self.account_row(
+                        AccountRole::WordMatching,
+                        &classifier.provider,
+                        cx,
+                    ));
+                }
+                let row = Row::new(ft("ai.word_matcher_model"));
+                if classifier.models.is_empty() {
+                    rows.push(row.desc(ft("ai.word_matcher_no_models")));
+                } else {
+                    let saved = cfg.word_matcher.as_ref().and_then(|m| m.model.as_deref());
+                    let listed =
+                        classifier.models.iter().map(|m| model_choice(&m.id, &m.name)).collect();
+                    let model = self.select(
+                        "ai-word-matcher-model",
+                        model_choices(&classifier.provider, listed, saved),
+                        saved.unwrap_or(DEFAULT_MODEL),
+                        |_, v, _, cx| {
+                            let model = (v != DEFAULT_MODEL).then_some(v);
+                            save(
+                                |c| {
+                                    if let Some(matcher) = &mut c.word_matcher {
+                                        matcher.model = model;
+                                    }
+                                },
+                                cx,
+                            );
+                        },
+                        window,
+                        cx,
+                    );
+                    rows.push(row.control(model));
+                }
+            }
+        }
+        form::group(ft("ai.sections.sync"), rows, cx)
+    }
+
+    fn account_row(&self, role: AccountRole, p: &AiProvider, cx: &mut Context<Self>) -> Row {
+        let theme = cx.theme().clone();
+        let account = self.account(role);
+        let control = if p.configured {
+            Some(
+                form::outline(
+                    ("ai-sign-out", role as usize),
+                    ft("ai.sign_out"),
+                    account.signing_out,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.sign_out(role, cx)))
+                .into_any_element(),
+            )
+        } else if p.oauth && self.login.as_ref().is_none_or(|(id, _)| *id != p.id) {
+            Some(
+                form::primary(("ai-sign-in", role as usize), ft("ai.sign_in"), false)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.sign_in(role, window, cx)),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+        let login = self.login.as_ref().filter(|(id, _)| *id == p.id).map(|(_, l)| l.clone());
+        let key_form = (p.api_key && !p.configured).then(|| {
+            let ready = !account.api_key.read(cx).value().trim().is_empty();
+            div()
+                .child(
+                    div()
+                        .mb_1p5()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(ft(if p.oauth { "ai.api_key_or" } else { "ai.api_key" })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&account.api_key)
+                                    .rounded(theme::radius_4xl())
+                                    .min_h(px(32.))
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone()),
+                            ),
+                        )
+                        .child(
+                            form::primary(
+                                ("ai-key-save", role as usize),
+                                ft("common.save"),
+                                account.saving_key || !ready,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.save_api_key(role, window, cx),
+                            )),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt_1p5()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(ft("ai.api_key_hint")),
+                )
+        });
+        let below = (login.is_some() || key_form.is_some()).then(|| {
+            div().flex().flex_col().gap_3().children(login).children(key_form).into_any_element()
+        });
+        let row = Row::new(ft("ai.account")).desc(Self::account_text(p)).tall().below_opt(below);
+        match control {
+            Some(control) => row.control(control),
+            None => row,
+        }
     }
 
     fn provider_group(
@@ -460,26 +674,8 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let theme = cx.theme().clone();
-        let choices = self
-            .providers
-            .iter()
-            .map(|p| {
-                let mut c = Choice::new(p.id.clone(), p.name.clone());
-                let state = ft(if p.configured {
-                    "ai.provider_signed_in"
-                } else {
-                    "ai.provider_not_set_up"
-                });
-                c.note = Some(if p.subscription {
-                    format!("{} · {state}", ft("ai.provider_subscription"))
-                } else {
-                    state
-                });
-                c
-            })
-            .collect();
-        let current = self.current(cfg);
+        let choices = self.providers.iter().map(provider_choice).collect();
+        let current = self.provider_for(AccountRole::Translation, cfg);
         let provider = self.select(
             "ai-provider",
             choices,
@@ -497,103 +693,15 @@ impl SettingsPage {
             .tall()
             .control(provider)];
         if let Some(p) = current {
-            let control = if p.configured {
-                Some(
-                    form::outline("ai-sign-out", ft("ai.sign_out"), self.signing_out)
-                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
-                        .into_any_element(),
-                )
-            } else if p.oauth && self.login.as_ref().is_none_or(|(id, _)| *id != p.id) {
-                Some(
-                    form::primary("ai-sign-in", ft("ai.sign_in"), false)
-                        .on_click(cx.listener(|this, _, window, cx| this.sign_in(window, cx)))
-                        .into_any_element(),
-                )
-            } else {
-                None
-            };
-            let login = self.login.as_ref().filter(|(id, _)| *id == p.id).map(|(_, l)| l.clone());
-            let key_form =
-                (p.api_key && !p.configured).then(|| {
-                    let ready = !self.api_key.read(cx).value().trim().is_empty();
-                    div()
-                        .child(
-                            div()
-                                .mb_1p5()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(ft(if p.oauth { "ai.api_key_or" } else { "ai.api_key" })),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&self.api_key)
-                                            .rounded(theme::radius_4xl())
-                                            .min_h(px(32.))
-                                            .text_xs()
-                                            .font_family(theme.mono_font_family.clone()),
-                                    ),
-                                )
-                                .child(
-                                    form::primary(
-                                        "ai-key-save",
-                                        ft("common.save"),
-                                        self.saving_key || !ready,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| this.save_api_key(window, cx),
-                                    )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .mt_1p5()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(ft("ai.api_key_hint")),
-                        )
-                });
-            let below = (login.is_some() || key_form.is_some()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .children(login)
-                    .children(key_form)
-                    .into_any_element()
-            });
-            let mut account =
-                Row::new(ft("ai.account")).desc(Self::account_text(p)).tall().below_opt(below);
-            if let Some(c) = control {
-                account = account.control(c);
-            }
-            rows.push(account);
+            rows.push(self.account_row(AccountRole::Translation, p, cx));
 
-            // The model: the provider's default, what it lists, and one saved earlier that it no
-            // longer lists.
-            let default = match &p.default_model {
-                Some(m) => ftf("ai.model_default", &[("model", m)]),
-                None => ft("ai.model_default_plain"),
-            };
-            let mut models = vec![Choice::new(DEFAULT_MODEL, default)];
-            if !cfg.model.is_empty() && !self.models.iter().any(|m| m.id == cfg.model) {
-                models.push(Choice::new(cfg.model.clone(), cfg.model.clone()));
-            }
-            for m in &self.models {
-                let label = if !m.name.is_empty() && m.name != m.id {
-                    format!("{} ({})", m.name, m.id)
-                } else {
-                    m.id.clone()
-                };
-                let mut c = Choice::new(m.id.clone(), label);
-                c.note = m.reasoning.then(|| ft("ai.model_reasoning"));
-                models.push(c);
-            }
-            let value = if cfg.model.is_empty() { DEFAULT_MODEL } else { &cfg.model };
+            let saved = (!cfg.model.is_empty()).then_some(cfg.model.as_str());
+            let listed = self.models.iter().map(|m| Choice {
+                note: m.reasoning.then(|| ft("ai.model_reasoning")),
+                ..model_choice(&m.id, &m.name)
+            });
+            let models = model_choices(p, listed.collect(), saved);
+            let value = saved.unwrap_or(DEFAULT_MODEL);
             let model = self.select(
                 "ai-model",
                 models,
@@ -803,6 +911,33 @@ impl SettingsPage {
     }
 }
 
+fn provider_choice(p: &AiProvider) -> Choice {
+    let state = ft(if p.configured { "ai.provider_signed_in" } else { "ai.provider_not_set_up" });
+    let note = if p.subscription {
+        format!("{} · {state}", ft("ai.provider_subscription"))
+    } else {
+        state
+    };
+    Choice { note: Some(note), ..Choice::new(p.id.clone(), p.name.clone()) }
+}
+
+fn model_choice(id: &str, name: &str) -> Choice {
+    let is_named = !name.is_empty() && name != id;
+    Choice::new(id, if is_named { format!("{name} ({id})") } else { id.to_owned() })
+}
+
+fn model_choices(p: &AiProvider, listed: Vec<Choice>, saved: Option<&str>) -> Vec<Choice> {
+    let default = match &p.default_model {
+        Some(m) => ftf("ai.model_default", &[("model", m)]),
+        None => ft("ai.model_default_plain"),
+    };
+    let unlisted = saved.filter(|saved| !listed.iter().any(|choice| choice.value == *saved));
+    std::iter::once(Choice::new(DEFAULT_MODEL, default))
+        .chain(unlisted.map(|id| Choice::new(id, id)))
+        .chain(listed)
+        .collect()
+}
+
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cfg = self.config(cx);
@@ -811,6 +946,7 @@ impl Render for SettingsPage {
         if cfg.enabled {
             page = page
                 .child(self.provider_group(&cfg, window, cx))
+                .child(self.sync_group(&cfg, window, cx))
                 .child(self.shared_group(&cfg, cx));
         }
         page.child(self.status_group(cx))

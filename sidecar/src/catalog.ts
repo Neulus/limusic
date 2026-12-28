@@ -3,7 +3,10 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   getSupportedThinkingLevels,
+  isModelType,
   type Api,
+  type ClassifierApi,
+  type ClassifierModel,
   type CredentialStore,
   type FauxResponseFactory,
   type Model,
@@ -13,7 +16,7 @@ import {
   type Provider,
 } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
-import { fauxTranslate } from "./faux.ts";
+import { fauxClassify, fauxTranslate } from "./faux.ts";
 import { RpcError } from "./protocol.ts";
 
 /** Never offered: Bedrock needs the AWS SDK, which the binary does not bundle. */
@@ -25,16 +28,28 @@ export function buildModels(credentials: CredentialStore, options: { faux: boole
   const models = createModels({ credentials });
   for (const provider of builtinProviders()) {
     if (provider.id === EXCLUDED_PROVIDER) continue;
-    // Classifier/image-only providers (e.g. TypeSafe) have no chat catalog.
-    if (provider.getModels().length === 0 && !provider.refreshModels) continue;
+    const usable = (provider.getAllModels?.() ?? provider.getModels()).some((model) => !isModelType(model, "image"));
+    if (!usable && !provider.refreshModels) continue;
     models.setProvider(provider);
   }
   if (options.faux) models.setProvider(createFauxProvider());
   return models;
 }
 
+const FAUX_CLASSIFIER: ClassifierModel<ClassifierApi> = {
+  type: "classifier",
+  id: "faux-classifier",
+  name: "Faux Classifier",
+  api: "faux-classifier",
+  provider: FAUX_PROVIDER_ID,
+  baseUrl: "",
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 64_000,
+};
+
 /**
- * Test-only provider (`LIMUSIC_AI_FAUX=1`): answers translation prompts
+ * Test-only provider (`LIMUSIC_AI_FAUX=1`): answers translation and word-matching requests
  * deterministically so the protocol can be exercised without network access.
  * It is keyless and always configured.
  */
@@ -49,7 +64,11 @@ function createFauxProvider(): Provider {
     return fauxAssistantMessage(fauxTranslate(context));
   };
   faux.setResponses([step]);
-  return faux.provider;
+  return {
+    ...faux.provider,
+    getAllModels: () => [...faux.provider.getModels(), FAUX_CLASSIFIER],
+    classify: async (model, context) => fauxClassify(model, context),
+  };
 }
 
 export interface ProviderInfo {
@@ -62,6 +81,10 @@ export interface ProviderInfo {
   configured: boolean;
   source: string | null;
   defaultModel: string | null;
+}
+
+export interface ClassifierProviderInfo extends ProviderInfo {
+  models: Pick<ModelInfo, "id" | "name">[];
 }
 
 export interface ModelInfo {
@@ -93,25 +116,86 @@ async function authStatus(models: Models, providerId: string): Promise<{ configu
   }
 }
 
+async function describeProvider(models: Models, provider: Provider): Promise<Omit<ProviderInfo, "defaultModel">> {
+  const status = await authStatus(models, provider.id);
+  const oauth = provider.auth.oauth;
+  return {
+    id: provider.id,
+    name: provider.name,
+    apiKey: Boolean(provider.auth.apiKey?.login),
+    oauth: Boolean(oauth),
+    oauthLabel: oauth ? (oauth.loginLabel ?? oauth.name) : null,
+    subscription: Boolean(oauth?.isSubscription),
+    configured: status.configured,
+    source: status.source,
+  };
+}
+
 /** Every registered chat provider (the faux provider is only registered under `LIMUSIC_AI_FAUX=1`). */
 export async function listProviders(models: Models): Promise<ProviderInfo[]> {
+  const chat = models.getProviders().filter((provider) => provider.getModels().length > 0 || provider.refreshModels);
   return Promise.all(
-    models.getProviders().map(async (provider) => {
-      const status = await authStatus(models, provider.id);
-      const oauth = provider.auth.oauth;
+    chat.map(async (provider) => ({
+      ...(await describeProvider(models, provider)),
+      defaultModel: pickDefaultModel(models.getModels(provider.id))?.id ?? null,
+    })),
+  );
+}
+
+const MIN_CLASSIFIER_CONTEXT = 32_000;
+
+async function offeredClassifiers(
+  models: Models,
+  providerId: string,
+  configured: boolean,
+): Promise<ClassifierModel<ClassifierApi>[]> {
+  const catalog = configured
+    ? await models.getAvailableOfType("classifier", providerId)
+    : models.getModelsOfType("classifier", providerId);
+  return catalog.filter((model) => model.contextWindow >= MIN_CLASSIFIER_CONTEXT);
+}
+
+export async function listClassifierProviders(models: Models): Promise<ClassifierProviderInfo[]> {
+  const classifying = models
+    .getProviders()
+    .filter((provider) => models.getModelsOfType("classifier", provider.id).length > 0);
+  return Promise.all(
+    classifying.map(async (provider) => {
+      const info = await describeProvider(models, provider);
+      const offered = await offeredClassifiers(models, provider.id, info.configured);
       return {
-        id: provider.id,
-        name: provider.name,
-        apiKey: Boolean(provider.auth.apiKey?.login),
-        oauth: Boolean(oauth),
-        oauthLabel: oauth ? (oauth.loginLabel ?? oauth.name) : null,
-        subscription: Boolean(oauth?.isSubscription),
-        configured: status.configured,
-        source: status.source,
-        defaultModel: pickDefaultModel(models.getModels(provider.id))?.id ?? null,
+        ...info,
+        defaultModel: pickDefaultClassifier(offered)?.id ?? null,
+        models: offered.map(({ id, name }) => ({ id, name })),
       };
     }),
   );
+}
+
+export function pickDefaultClassifier(
+  offered: readonly ClassifierModel<ClassifierApi>[],
+): ClassifierModel<ClassifierApi> | undefined {
+  const jevs = offered.filter((model) => /(^|\/)jev(-|$)/i.test(model.id) && !/free/i.test(model.id));
+  const unversioned = jevs.find((model) => /(^|\/)jev(-latest)?$/i.test(model.id));
+  const newest = jevs.toSorted((a, b) => b.id.localeCompare(a.id, "en", { numeric: true }))[0];
+  return unversioned ?? newest ?? offered[0];
+}
+
+export async function resolveClassifier(
+  models: Models,
+  providerId: string,
+  modelId: string,
+): Promise<ClassifierModel<ClassifierApi>> {
+  getProvider(models, providerId);
+  if (modelId.trim().length === 0) {
+    const { configured } = await authStatus(models, providerId);
+    const fallback = pickDefaultClassifier(await offeredClassifiers(models, providerId, configured));
+    if (!fallback) throw new RpcError("unknown_model", `Provider ${providerId} offers no classifier models`);
+    return fallback;
+  }
+  const model = models.getModelOfType("classifier", providerId, modelId);
+  if (!model) throw new RpcError("unknown_model", `Unknown classifier model ${providerId}/${modelId}`);
+  return model;
 }
 
 export function listModels(models: Models, providerId: string): ModelInfo[] {

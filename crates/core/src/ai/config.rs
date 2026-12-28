@@ -27,6 +27,7 @@ pub struct AiConfig {
     /// The AI translation replaces one the lyrics provider (Netease) sent.
     pub prefer_over_provider: bool,
     pub sync_translations: bool,
+    pub word_matcher: Option<WordMatcher>,
     pub shared_read: bool,
     pub shared_write: bool,
     /// A cached translation by another model is good enough.
@@ -34,6 +35,12 @@ pub struct AiConfig {
     /// Empty = the build's `LIMUSIC_TRANSLATION_CACHE_URL`, or no shared cache.
     pub shared_url: String,
     pub shared_token: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordMatcher {
+    pub provider: String,
+    pub model: Option<String>,
 }
 
 impl Default for AiConfig {
@@ -47,6 +54,7 @@ impl Default for AiConfig {
             target_lang: String::new(),
             prefer_over_provider: true,
             sync_translations: true,
+            word_matcher: None,
             shared_read: true,
             shared_write: true,
             accept_other_models: true,
@@ -57,6 +65,10 @@ impl Default for AiConfig {
 }
 
 impl AiConfig {
+    pub fn active_word_matcher(&self) -> Option<&WordMatcher> {
+        self.word_matcher.as_ref().filter(|_| self.sync_translations)
+    }
+
     /// The saved config; defaults for a fresh install or an unreadable row.
     pub fn load(db: &Db) -> Self {
         db.get_setting(SETTING)
@@ -181,6 +193,7 @@ mod tests {
             "reasoningEffort",
             "targetLang",
             "preferOverProvider",
+            "wordMatcher",
             "syncTranslations",
             "sharedRead",
             "sharedWrite",

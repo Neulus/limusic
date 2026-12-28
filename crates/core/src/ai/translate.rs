@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::config::{self, AiConfig};
-use super::pairs::{self, Translation};
+use super::pairs::{self, TranslatedLine, Translation};
 use super::sidecar::{RpcError, Sidecar};
+use super::word_match::{Batch, WordMatching};
 use super::{hash, lang, shared, store};
 use crate::db::Db;
 use crate::lyrics::{LyricLine, Lyrics, LyricsRequest};
@@ -66,6 +67,19 @@ pub struct AiModel {
     pub input: Option<f64>,
     #[serde(default)]
     pub output: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiClassifierProvider {
+    #[serde(flatten)]
+    pub provider: AiProvider,
+    pub models: Vec<AiClassifierModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiClassifierModel {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,13 +147,20 @@ struct RunningJob {
     stream_id: String,
     model: Option<String>,
     prefer: bool,
-    arrived: HashMap<usize, Option<String>>,
+    arrived: HashMap<usize, Option<TranslatedLine>>,
+    word_matching: Option<Arc<WordMatching>>,
 }
 
 impl RunningJob {
     fn state(&self, video_id: &str) -> AiTranslationState {
         let phase = if self.model.is_some() { Phase::Translating } else { Phase::Queued };
         AiTranslationState { model: self.model.clone(), ..AiTranslationState::new(video_id, phase) }
+    }
+
+    fn tell_videos(&self, app: &App, reset: bool) {
+        for video_id in self.videos.iter().cloned() {
+            let _ = app.emit("ai-translation-stream", AiTranslationStreamEvent { video_id, reset });
+        }
     }
 }
 
@@ -194,6 +215,12 @@ impl Jobs {
         let states: Vec<_> = running.videos.iter().map(|v| running.state(v)).collect();
         for st in states {
             self.announce(app, st);
+        }
+    }
+
+    fn show_saved(&self, app: &App, key: &Key) {
+        for video_id in self.running.get(key).into_iter().flat_map(|running| &running.videos) {
+            let _ = app.emit("lyrics-updated", video_id);
         }
     }
 
@@ -329,28 +356,73 @@ impl Ai {
         let mut jobs = self.jobs.lock().unwrap();
         let running = jobs.running.values_mut().find(|r| r.stream_id == p.stream_id);
         let Some(running) = running else { return };
-        let reset = match p.progress {
+        match p.progress {
             Progress::Updates(updates) => {
-                running.arrived.extend(updates.into_iter().map(|u| (u.index, u.text)));
-                false
+                for Update { index, text } in updates {
+                    let Some(text) = text else {
+                        running.arrived.insert(index, None);
+                        continue;
+                    };
+                    let pairs = match &running.word_matching {
+                        Some(matching) => {
+                            if let Some(batch) = matching.collect(index, &text) {
+                                self.match_while_translating(app, &p.stream_id, matching, batch);
+                            }
+                            matching.pairs(index, &text)
+                        }
+                        None => Vec::new(),
+                    };
+                    running.arrived.insert(index, Some(TranslatedLine { text, pairs }));
+                }
+                running.tell_videos(app, false);
             }
             Progress::ResetFrom(offset) => {
                 running.arrived.retain(|index, _| *index < offset);
-                true
+                if let Some(matching) = &running.word_matching {
+                    matching.drop_collected_from(offset);
+                }
+                running.tell_videos(app, true);
             }
-        };
-        for video_id in running.videos.iter().cloned() {
-            let ev = AiTranslationStreamEvent { video_id, reset };
-            let _ = app.emit("ai-translation-stream", &ev);
         }
+    }
+
+    fn match_while_translating(
+        &self,
+        app: &App,
+        stream_id: &str,
+        matching: &Arc<WordMatching>,
+        batch: Batch,
+    ) {
+        let (ai, app, stream_id) = (self.clone(), app.clone(), stream_id.to_owned());
+        let requesting = Arc::clone(matching);
+        matching.track(crate::rt::spawn(async move {
+            match requesting.request(batch).await {
+                Ok(()) => ai.show_matched(&app, &stream_id),
+                Err(error) => tracing::debug!(%error, "ai: a batch of words was not matched"),
+            }
+        }));
+    }
+
+    fn show_matched(&self, app: &App, stream_id: &str) {
+        let mut jobs = self.jobs.lock().unwrap();
+        let running = jobs.running.values_mut().find(|r| r.stream_id == stream_id);
+        let Some(running) = running else { return };
+        let Some(matching) = &running.word_matching else { return };
+        for (&index, line) in &mut running.arrived {
+            if let Some(line) = line.as_mut().filter(|line| line.pairs.is_empty()) {
+                line.pairs = matching.pairs(index, &line.text);
+            }
+        }
+        running.tell_videos(app, false);
     }
 
     fn lay_arrived(&self, key: &Key, lyrics: &mut Lyrics) {
         let jobs = self.jobs.lock().unwrap();
         let Some(running) = jobs.running.get(key) else { return };
-        for (&index, text) in &running.arrived {
+        for (&index, arrived) in &running.arrived {
             if let Some(line) = lyrics.lines.get_mut(index) {
-                lay(line, text.as_deref(), running.prefer);
+                lay(line, arrived.as_ref().map(|t| t.text.as_str()), running.prefer);
+                pairs::time_translation(line, arrived.as_ref());
             }
         }
     }
@@ -629,6 +701,7 @@ pub fn start(ai: &Ai, app: &App, db: &Arc<Db>, job: Job, mode: Mode) {
                 model: None,
                 prefer: job.cfg.prefer_over_provider || mode == Mode::Force,
                 arrived: HashMap::new(),
+                word_matching: None,
             },
         );
         jobs.follow(app, &key, &job.video_id);
@@ -636,7 +709,14 @@ pub fn start(ai: &Ai, app: &App, db: &Arc<Db>, job: Job, mode: Mode) {
     };
     let (ai, app, db) = (ai.clone(), app.clone(), Arc::clone(db));
     crate::rt::spawn(async move {
-        let result = run(&ai, &app, &db, job, mode, &stream_id).await;
+        let word_matching =
+            job.cfg.active_word_matcher().cloned().map(|matcher| {
+                Arc::new(WordMatching::new(ai.sidecar.clone(), matcher, &job.lines))
+            });
+        if let Some(running) = ai.jobs.lock().unwrap().running.get_mut(&key) {
+            running.word_matching = word_matching.clone();
+        }
+        let result = run(&ai, &app, &db, job, mode, &stream_id, word_matching.as_deref()).await;
         ai.jobs.lock().unwrap().finish(&app, key, result);
     });
 }
@@ -668,6 +748,7 @@ async fn run(
     job: Job,
     mode: Mode,
     stream_id: &str,
+    word_matching: Option<&WordMatching>,
 ) -> Result<Landed, String> {
     let cfg = &job.cfg;
     let base = cfg.shared_base();
@@ -709,7 +790,16 @@ async fn run(
                         cfg.accept_other_models,
                     );
                     if let Some(row) = hit {
-                        save(db, &job, &row.model, &row.translation, "shared")?;
+                        let translation = row.translation.clone();
+                        save(db, &job, &row.model, &translation, "shared")?;
+                        if let Some(matching) = word_matching.filter(|_| !translation.is_paired()) {
+                            {
+                                let mut jobs = ai.jobs.lock().unwrap();
+                                jobs.translating(app, &job.key(), &row.model);
+                                jobs.show_saved(app, &job.key());
+                            }
+                            pair_words(db, &job, &row.model, translation, "shared", matching).await;
+                        }
                         return Ok(Landed { model: row.model.clone(), origin: Origin::Shared });
                     }
                 }
@@ -733,16 +823,20 @@ async fn run(
     }
     let origin = if mode == Mode::Force { "forced" } else { "fresh" };
     save(db, &job, &model, &translation, origin)?;
+    let translation = match word_matching {
+        Some(matching) => pair_words(db, &job, &model, translation, origin, matching).await,
+        None => translation,
+    };
 
     if let (true, Some(base)) = (cfg.shared_write, base) {
         if config::is_key_part(&job.lang) && config::is_key_part(&model) {
             let token = cfg.shared_token.clone();
             let (hash, lang, source) = (job.hash, job.lang, job.lines);
             let model = model.clone();
-            let mut offered = translation;
-            offered.drop_unfinished_pairs();
+            let translation = translation.without_places();
             crate::rt::spawn(async move {
-                match shared::publish(&base, &token, &hash, &lang, &model, &source, &offered).await
+                match shared::publish(&base, &token, &hash, &lang, &model, &source, &translation)
+                    .await
                 {
                     Ok(stored) => tracing::debug!(stored, "ai: offered to the shared cache"),
                     Err(e) => tracing::debug!(error = %e, "ai: shared cache post failed"),
@@ -751,6 +845,27 @@ async fn run(
         }
     }
     Ok(Landed { model, origin: Origin::Fresh })
+}
+
+async fn pair_words(
+    db: &Db,
+    job: &Job,
+    model: &str,
+    mut translation: Translation,
+    origin: &str,
+    matching: &WordMatching,
+) -> Translation {
+    let outcome = matching.finish(&mut translation).await;
+    if let Err(error) = save(db, job, model, &translation, origin) {
+        tracing::warn!(%error, "ai: the matched words were not saved");
+    }
+    match outcome {
+        Ok(()) => translation,
+        Err(error) => {
+            tracing::warn!(%error, "ai: matching the words failed");
+            translation.without_pairs()
+        }
+    }
 }
 
 fn save(
@@ -797,7 +912,6 @@ async fn translate(
             "reasoningEffort": job.cfg.reasoning_effort,
             "streamId": stream_id,
             "offset": offset,
-            "wantPairs": job.cfg.sync_translations,
         });
         let v = sidecar.call("translate", params).await.map_err(|e: RpcError| e.to_string())?;
         let r: TranslateResult =
@@ -1058,7 +1172,212 @@ mod tests {
             model: None,
             prefer,
             arrived: HashMap::new(),
+            word_matching: None,
         }
+    }
+
+    #[cfg(unix)]
+    struct StreamedSong {
+        app: App,
+        ai: Ai,
+        matching: Arc<WordMatching>,
+        source: Vec<String>,
+        dir: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Drop for StreamedSong {
+        fn drop(&mut self) {
+            crate::rt::block_on(self.ai.sidecar.stop());
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    #[cfg(unix)]
+    fn numbered_lines(count: usize) -> (Vec<String>, Vec<(usize, String)>) {
+        let source = (0..count).map(|i| format!("first{i} second{i}")).collect();
+        (source, (0..count).map(|i| (i, format!("둘{i} 하나{i}"))).collect())
+    }
+
+    #[cfg(unix)]
+    impl StreamedSong {
+        fn new(name: &str, source: Vec<String>) -> Self {
+            let id = std::process::id();
+            let dir = std::env::temp_dir().join(format!("limusic-streamed-song-{name}-{id}"));
+            std::fs::remove_dir_all(&dir).ok();
+            std::fs::create_dir_all(&dir).unwrap();
+            let script = dir.join("fake.sh");
+            std::fs::write(
+                &script,
+                r#"cd "$(dirname "$0")"
+refuse() { printf '{"id":%s,"ok":false,"error":{"code":"rate_limited","message":"429"}}\n' "$id"; }
+answer() {
+  matches=$(printf '%s' "$line" | grep -o '"original"' | sed 's/.*/[1,0]/' | paste -sd, -)
+  printf '%s\n' "$line" | grep -o '"original"' | wc -l | tr -d ' ' >> requests
+  printf '{"id":%s,"ok":true,"result":{"matches":[%s],"usage":{}}}\n' "$id" "$matches"
+}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
+  case "$line" in
+    *'"hello"'*) printf '{"id":%s,"ok":true,"result":{"version":"0.0.0","piAi":"x"}}\n' "$id" ;;
+    *broken*) refuse ;;
+    *flaky*) if [ -e refused ]; then answer; else touch refused; refuse; fi ;;
+    *) answer ;;
+  esac
+done
+"#,
+            )
+            .unwrap();
+            let args = vec![script.into_os_string()];
+            let launch = super::super::sidecar::Launch { program: "sh".into(), args };
+            let events = Arc::new(|_: &str, _: serde_json::Value| {});
+            let sidecar = Sidecar::new(dir.join("data"), Some(launch), events);
+            let matcher = config::WordMatcher { provider: "p".into(), model: None };
+            let matching = Arc::new(WordMatching::new(sidecar.clone(), matcher, &source));
+            let ai = Ai::new(sidecar);
+            let job = RunningJob { word_matching: Some(matching.clone()), ..running(true) };
+            ai.jobs.lock().unwrap().running.insert(key_of("h"), job);
+            Self { app: App::new(Heard::default()), ai, matching, source, dir }
+        }
+
+        fn reset_from(&self, offset: usize) {
+            let reset = json!({ "streamId": "s", "resetFrom": offset });
+            self.ai.on_stream_progress(&self.app, reset);
+        }
+
+        fn stream(&self, translated: &[(usize, String)]) {
+            for (index, text) in translated {
+                let updates = json!([{ "index": index, "text": text }]);
+                self.ai
+                    .on_stream_progress(&self.app, json!({ "streamId": "s", "updates": updates }));
+            }
+        }
+
+        fn lit(&self) -> Vec<usize> {
+            let lines = self.source.iter().map(|text| {
+                let (first, second) = text.split_once(' ').unwrap();
+                let word = |text: &str, start_ms| crate::lyrics::LyricWord {
+                    text: text.into(),
+                    start_ms,
+                    end_ms: start_ms + 100,
+                    bg: false,
+                };
+                let words = vec![word(first, 0), word(second, 100)];
+                LyricLine { words: Some(words), ..line(text, None) }
+            });
+            let mut lyrics = Lyrics { lines: lines.collect(), ..Default::default() };
+            self.ai.lay_arrived(&key_of("h"), &mut lyrics);
+            let lit = lyrics.lines.iter().enumerate();
+            lit.filter(|(_, l)| l.translation_words.is_some()).map(|(index, _)| index).collect()
+        }
+
+        fn wait_until_lit(&self, count: usize) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while self.lit().len() < count {
+                assert!(Instant::now() < deadline, "only {:?} lit", self.lit());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn finish(&self, translated: &[(usize, String)]) -> (Result<(), String>, Vec<usize>) {
+            let lines: Vec<Option<&str>> =
+                translated.iter().map(|(_, text)| Some(text.as_str())).collect();
+            let mut translation = plain(&lines);
+            let outcome = crate::rt::block_on(self.matching.finish(&mut translation));
+            let paired = translation.lines.iter().flatten().enumerate();
+            (outcome, paired.filter(|(_, l)| !l.pairs.is_empty()).map(|(at, _)| at).collect())
+        }
+
+        fn requested(&self) -> Vec<usize> {
+            let requests = std::fs::read_to_string(self.dir.join("requests")).unwrap();
+            let mut requests: Vec<usize> =
+                requests.lines().map(|count| count.parse().unwrap()).collect();
+            requests.sort();
+            requests
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn words_light_ten_lines_at_a_time_and_a_retry_asks_only_for_what_changed() {
+        let (mut source, mut translated) = numbered_lines(22);
+        source.push(source[0].clone());
+        translated.push((22, translated[0].1.clone()));
+        let song = StreamedSong::new("retry", source);
+
+        song.stream(&translated[..9]);
+        assert!(song.lit().is_empty());
+        song.stream(&translated[9..12]);
+        song.wait_until_lit(10);
+        assert_eq!(song.lit(), (0..10).collect::<Vec<_>>());
+
+        song.reset_from(0);
+        assert!(song.lit().is_empty());
+        translated[3].1 = "바뀐 번역".into();
+        song.stream(&translated[..5]);
+        assert_eq!(song.lit(), [0, 1, 2, 4], "kept lines light at once, the new one waits");
+        song.stream(&translated[5..]);
+        song.wait_until_lit(20);
+        assert!(song.lit().contains(&22), "a repeated line is not asked for again");
+
+        let (outcome, paired) = song.finish(&translated);
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(paired, (0..23).collect::<Vec<_>>());
+        assert_eq!(song.requested(), [3, 10, 10]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_retry_of_a_later_part_keeps_the_lines_waiting_from_an_earlier_one() {
+        let (source, translated) = numbered_lines(10);
+        let song = StreamedSong::new("parts", source);
+        song.stream(&translated[..9]);
+        song.reset_from(5);
+        song.stream(&translated[5..]);
+        song.wait_until_lit(10);
+        assert_eq!(song.requested(), [10]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_batch_refused_while_streaming_is_asked_for_again_at_the_end() {
+        let (source, mut translated) = numbered_lines(11);
+        translated[4].1 = "flaky 번역".into();
+        let song = StreamedSong::new("refused", source);
+        song.stream(&translated);
+        let (outcome, paired) = song.finish(&translated);
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(paired, (0..11).collect::<Vec<_>>());
+        assert_eq!(song.requested(), [1, 10]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_refused_batch_costs_its_own_lines_only_and_is_not_offered_to_others() {
+        let (source, mut translated) = numbered_lines(25);
+        translated[12].1 = "broken 번역".into();
+        let song = StreamedSong::new("partial", source);
+        let (outcome, paired) = song.finish(&translated);
+        assert_eq!(outcome, Err("rate_limited: 429".into()));
+        assert_eq!(paired, (0..10).chain(20..25).collect::<Vec<_>>());
+
+        let db = Db::open(&song.dir.join("test.sqlite")).unwrap();
+        db.with_raw_conn(store::create).unwrap();
+        let job = Job {
+            video_id: "song".into(),
+            title: String::new(),
+            artists: String::new(),
+            lines: song.source.clone(),
+            hash: "h".into(),
+            lang: "ko".into(),
+            cfg: AiConfig::default(),
+        };
+        let lines: Vec<Option<&str>> = translated.iter().map(|(_, t)| Some(t.as_str())).collect();
+        let matching = &song.matching;
+        let offered = pair_words(&db, &job, "p/m", plain(&lines), "fresh", matching);
+        assert!(!crate::rt::block_on(offered).is_paired());
+        let stored = db.with_raw_conn(|c| store::rows(c, "h", "ko"));
+        assert!(stored[0].translation.is_paired());
     }
 
     #[test]

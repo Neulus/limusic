@@ -1,16 +1,15 @@
-import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PI_AI_VERSION, type Api, type Model, type Models } from "@earendil-works/pi-ai";
+import { PI_AI_VERSION, type ClassifierApi, type ClassifierModel } from "@earendil-works/pi-ai";
 import type { Subprocess } from "bun";
+import { pickDefaultClassifier } from "../src/catalog.ts";
 import {
   diagnoseTargetScript,
   extractCompletedEntries,
   matchesTargetScript,
-  parsePairs,
   parseReply,
-  translate,
 } from "../src/translate.ts";
 
 const MAIN = join(import.meta.dir, "..", "src", "main.ts");
@@ -177,6 +176,19 @@ describe("limusic-ai protocol", () => {
     expect(providers.find((provider) => provider.id === "google")!.defaultModel).toMatch(/flash/);
   });
 
+  test("classifier_providers lists decision models, TypeSafe among them, and only for matching words", async () => {
+    interface ClassifierProviderInfo extends ProviderInfo {
+      models: { id: string; name: string }[];
+    }
+    const providers = await sidecar.ok<ClassifierProviderInfo[]>("classifier_providers");
+    const byId = new Map(providers.map((provider) => [provider.id, provider]));
+    expect(byId.get("typesafe")).toMatchObject({ apiKey: true, configured: false, defaultModel: "jev-latest" });
+    for (const provider of providers) {
+      expect(provider.models.map((model) => model.id)).toContain(provider.defaultModel!);
+    }
+    expect((await sidecar.ok<ProviderInfo[]>("providers")).some((provider) => provider.id === "typesafe")).toBe(false);
+  });
+
   test("models lists the openai-codex catalog", async () => {
     const providers = await sidecar.ok<ProviderInfo[]>("providers");
     const codexDefault = providers.find((provider) => provider.id === "openai-codex")!.defaultModel;
@@ -264,6 +276,15 @@ describe("limusic-ai protocol", () => {
     expect(response.error?.code).toBe("not_configured");
   });
 
+  test("match_words refuses missing credentials, unknown models and malformed lines", async () => {
+    const lines = [{ original: ["雨が", "止んだら"], translated: ["비가 ", "그치면"] }];
+    const code = async (params: Record<string, unknown>) => (await sidecar.request("match_words", params)).error?.code;
+    expect(await code({ provider: "typesafe", lines })).toBe("not_configured");
+    expect(await code({ provider: "typesafe", model: "nope", lines })).toBe("unknown_model");
+    expect(await code({ provider: "anthropic", lines })).toBe("unknown_model");
+    expect(await code({ provider: "typesafe", lines: [{ original: ["雨が"] }] })).toBe("bad_request");
+  });
+
   test("login prompt round-trip and cancellation", async () => {
     // Codex OAuth first asks which login method to use (a select prompt) — no network needed yet.
     const login = sidecar.request("login", { provider: "openai-codex", method: "oauth", loginId: "login-1" });
@@ -314,7 +335,6 @@ describe("limusic-ai translate (faux provider)", () => {
     targetName: "Korean",
     title,
     artist: "Tester",
-    wantPairs: true,
     lines,
   });
 
@@ -324,23 +344,15 @@ describe("limusic-ai translate (faux provider)", () => {
     expect(faux).toMatchObject({ configured: true, defaultModel: "faux-translator" });
   });
 
-  test("translates aligned lines and keeps nulls for empty/vocable lines", async () => {
+  test("translates every line and keeps nulls for empty/vocable lines", async () => {
     const result = await sidecar.ok<{
       lines: (string | null)[];
-      pairs: [string, string][][];
       usage: { input: number; output: number; cost: number };
     }>(
       "translate",
       request("Song", ["Hello world", "", "♪ ♪", "La la la", "Goodbye   moon"]),
     );
     expect(result.lines).toEqual(["ko: Hello world", null, null, null, "ko: Goodbye moon"]);
-    expect(result.pairs).toEqual([
-      [["Hello", "ko: Hello"], ["world", "world"]],
-      [],
-      [],
-      [],
-      [["Goodbye", "ko: Goodbye"], ["moon", "moon"]],
-    ]);
     expect(result.usage.input).toBeGreaterThan(0);
     expect(result.usage.output).toBeGreaterThan(0);
     expect(typeof result.usage.cost).toBe("number");
@@ -392,38 +404,26 @@ describe("limusic-ai translate (faux provider)", () => {
   });
 
   test("extractCompletedEntries parses streaming keyed and array JSON incrementally", () => {
-    expect(extractCompletedEntries('{"lines": {"1": "안녕')).toEqual({ entries: [], closed: false });
-    expect(extractCompletedEntries('{"lines": {"1": "안녕", "2": "세\\"계", "3": nu')).toEqual({
-      entries: [
-        { index: 0, text: "안녕" },
-        { index: 1, text: '세"계' },
-      ],
-      closed: false,
-    });
-    expect(extractCompletedEntries('{"lines": {"1": "안녕", "2": null, "3": "끝"}}')).toEqual({
-      entries: [
-        { index: 0, text: "안녕" },
-        { index: 1, text: null },
-        { index: 2, text: "끝" },
-      ],
-      closed: true,
-    });
-    expect(extractCompletedEntries('```json\n{"lines": {"1": "a", "3": "c"}}\n```')).toEqual({
-      entries: [
-        { index: 0, text: "a" },
-        { index: 2, text: "c" },
-      ],
-      closed: true,
-    });
+    expect(extractCompletedEntries('{"lines": {"1": "안녕')).toEqual([]);
+    expect(extractCompletedEntries('{"lines": {"1": "안녕", "2": "세\\"계", "3": nu')).toEqual([
+      { index: 0, text: "안녕" },
+      { index: 1, text: '세"계' },
+    ]);
+    expect(extractCompletedEntries('{"lines": {"1": "안녕", "2": null, "3": "끝"}}')).toEqual([
+      { index: 0, text: "안녕" },
+      { index: 1, text: null },
+      { index: 2, text: "끝" },
+    ]);
+    expect(extractCompletedEntries('```json\n{"lines": {"1": "a", "3": "c"}}\n```')).toEqual([
+      { index: 0, text: "a" },
+      { index: 2, text: "c" },
+    ]);
     // Legacy array fallback still streams cleanly
-    expect(extractCompletedEntries('{"lines": ["안녕", null, "끝"]}')).toEqual({
-      entries: [
-        { index: 0, text: "안녕" },
-        { index: 1, text: null },
-        { index: 2, text: "끝" },
-      ],
-      closed: true,
-    });
+    expect(extractCompletedEntries('{"lines": ["안녕", null, "끝"]}')).toEqual([
+      { index: 0, text: "안녕" },
+      { index: 1, text: null },
+      { index: 2, text: "끝" },
+    ]);
   });
 
   test("parseReply parses keyed maps and diagnoses exact missing or extra lines", () => {
@@ -468,112 +468,27 @@ describe("limusic-ai translate (faux provider)", () => {
     }
   });
 
-  test("a broken or cut-off align block costs its own lines only", () => {
-    const sent = ["雨が止んだら", "Hello", "Bye"];
-    const map = '"lines": {"1": "비가 그치면", "2": "안녕, \\"align\\": {}", "3": null}';
-    const lines = ["비가 그치면", '안녕, "align": {}', null];
-    const rain: [string, string][] = [["雨が", "비가"], ["止んだら", "그치면"]];
-    const align = `"align": {"1": ${JSON.stringify(rain)}`;
-    const silent: [string, string][] = [["雨が", "비가"], ["止んだら", ""]];
-
-    for (const [reply, first] of [
-      [`{${map}}`, []],
-      [`{${map}, ${align}, "2": [["Hello", 3]]}}`, rain],
-      [`{${map}, ${align}, "2": [["Hel`, rain],
-      [`{${map}, ${align} "2": [["Hello" "안녕"]]}}`, rain],
-      [`{${map}, "align": {"9": [["x", "y"]]}}`, []],
-      [`{${map}, "align": {"1": [["雨が", "비가"], ["止んだら", null]]}}`, silent],
-      [`{${map}}, ${align}}}`, rain],
-      [`{${map}}\n{${align}}}`, rain],
-      [`{${map} ${align}}}`, rain],
-      [`{"align": {"1": [["雨が" "비가"]]}, ${map}}`, []],
-      [`{${map.slice(0, -1)}, ${align}}}}`, rain],
-    ] as const) {
-      expect(parseReply(reply, sent)).toEqual({ ok: true, lines });
-      expect(parsePairs(reply, sent.length)).toEqual([[...first], [], []]);
-    }
-    const unclosed = `{${map}, "align": {"1": [["雨が", "비가"], "2": [["Hello", "안녕"]]}}`;
-    expect(parsePairs(unclosed, sent.length)).toEqual([[], [["Hello", "안녕"]], []]);
+  test("match_words answers for every phrase of every line", async () => {
+    const lines = [
+      { original: ["a ", "b"], translated: ["one ", "two"] },
+      { original: ["a ", "b ", "c"], translated: ["one ", "two ", "three ", "four"] },
+    ];
+    const { matches } = await sidecar.ok<{ matches: number[][] }>("match_words", { provider: "faux", lines });
+    expect(matches).toEqual([[0, 1], [2, 0, 1, 2]]);
   });
 
-  const ask = (reply: (signal: AbortSignal) => AsyncGenerator<string>) => {
-    const model = { provider: "test", id: "m", reasoning: false } as unknown as Model<Api>;
-    const models = {
-      checkAuth: async () => ({ source: "test" }),
-      streamSimple: async function* (_model: unknown, _context: unknown, { signal }: { signal: AbortSignal }) {
-        for await (const delta of reply(signal)) yield { type: "text_delta", delta };
-      },
-    } as unknown as Models;
-    return translate(models, model, {
-      targetCode: "ko",
-      targetName: "Korean",
-      title: "",
-      artist: "",
-      lines: ["雨が止んだら", "Hello"],
-      wantPairs: true,
-    });
-  };
-
-  test("finished lines survive a connection that drops while words are matched", async () => {
-    const droppingAfter = (text: string) =>
-      ask(async function* () {
-        yield text;
-        throw new Error("socket closed");
-      });
-    const finished = await droppingAfter('{"lines": {"1": "비가 그치면", "2": "안녕"}, "align": {"1": [["雨が", "비가"], ["止んだら", "그치면"]], "2": [["He');
-    expect(finished.lines).toEqual(["비가 그치면", "안녕"]);
-    expect(finished.pairs).toEqual([[["雨が", "비가"], ["止んだら", "그치면"]], []]);
-    const nested = await droppingAfter('{"lines": {"1": "비가 그치면", "2": "안녕", "align": {"1": [["雨');
-    expect(nested.lines).toEqual(["비가 그치면", "안녕"]);
-    await expect(droppingAfter('{"lines": {"1": "비가 그치면", "2": "안')).rejects.toThrow("socket closed");
+  test("match_words reports a failed classifier", async () => {
+    const lines = [{ original: ["[faux:bad] ", "b"], translated: ["c ", "d"] }];
+    const response = await sidecar.request("match_words", { provider: "faux", lines });
+    expect(response.error).toEqual({ code: "provider_error", message: "faux classifier failure" });
   });
 
-  test("a late reply is stopped once every line is complete, and the lines are kept", async () => {
-    const lines = '{"lines": {"1": "비가 그치면", "2": "안녕"';
-    for (const deltas of [
-      [lines, "\n}", ', "align": {'],
-      [lines, ', "align": {"1": [', '["雨が"'],
-    ]) {
-      const read: string[] = [];
-      try {
-        const late = await ask(async function* (signal) {
-          setSystemTime(Date.now() + 200_000);
-          for (const delta of deltas) {
-            if (signal.aborted) throw new Error("aborted");
-            read.push(delta);
-            yield delta;
-          }
-        });
-        expect(late.lines).toEqual(["비가 그치면", "안녕"]);
-        expect(read).toHaveLength(2);
-      } finally {
-        setSystemTime();
-      }
-    }
-  });
-
-  test("lines that cannot be used are asked for again without waiting for their pairs", async () => {
-    for (const unusable of [
-      '"1": "只记得你一人", "2": "云影流向远方"',
-      '"1": "비가 그치면"',
-      '"1": "비가 그치면", "2": "안녕", "3": "잘 가"',
-    ]) {
-      const asked: string[][] = [];
-      const retried = await ask(async function* (signal) {
-        const read: string[] = [];
-        asked.push(read);
-        const lines = asked.length === 1 ? unusable : '"1": "비가 그치면", "2": "안녕"';
-        for (const delta of [`{"lines": {${lines}}`, ', "align": {"1": [', '["雨が", "비가"]]}}']) {
-          if (signal.aborted) throw new Error("aborted");
-          read.push(delta);
-          yield delta;
-        }
-      });
-      expect(retried.lines).toEqual(["비가 그치면", "안녕"]);
-      expect(asked.map((read) => read.length)).toEqual([1, 3]);
-    }
-    const extra = parseReply('{"lines": {"1": "비가 그치면", "2": "안녕", "3": "잘 가"}, "align": {', ["雨が止んだら", "Hello"]);
-    expect(extra).toMatchObject({ ok: false, reason: 'unexpected key(s) "3"' });
+  test("a provider's latest Jev is its default classifier, else its newest, else its first", () => {
+    const catalog = (...ids: string[]) => ids.map((id) => ({ id }) as ClassifierModel<ClassifierApi>);
+    expect(pickDefaultClassifier(catalog("x/other", "t/jev-1.9", "~t/jev-latest"))?.id).toBe("~t/jev-latest");
+    expect(pickDefaultClassifier(catalog("other", "jev-1.9", "jev-1.14", "jev-2.0-free"))?.id).toBe("jev-1.14");
+    expect(pickDefaultClassifier(catalog("first", "second"))?.id).toBe("first");
+    expect(pickDefaultClassifier([])).toBeUndefined();
   });
 
   test("a line cut short by an unescaped quote is never taken for its translation", () => {
@@ -581,7 +496,7 @@ describe("limusic-ai translate (faux provider)", () => {
     for (const second of ['"그가 "안녕"이라 했어"', '"내 친구", 그가 말했다"', '"내 친구", "그가" 말했다"']) {
       const reply = `{"lines": {"1": "비가 그치면", "2": ${second}}}`;
       expect(parseReply(reply, sent).ok).toBe(false);
-      expect(extractCompletedEntries(reply)).toEqual({ entries: [{ index: 0, text: "비가 그치면" }], closed: false });
+      expect(extractCompletedEntries(reply)).toEqual([{ index: 0, text: "비가 그치면" }]);
       expect(parseReply(`{"lines": ["비가 그치면", ${second}]}`, sent).ok).toBe(false);
     }
     expect(parseReply('{"lines": {"1": "비가 그치면", "2": "안녕", "3": "끄', sent).ok).toBe(false);

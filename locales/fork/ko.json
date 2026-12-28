@@ -25,6 +25,7 @@
 		"sections": {
 			"translation": "번역",
 			"provider": "제공업체",
+			"sync": "번역 싱크",
 			"shared": "공유 번역",
 			"status": "상태 및 데이터"
 		},
@@ -37,8 +38,13 @@
 		"target_app": "앱 언어와 같게 ({language})",
 		"prefer": "AI 번역 우선",
 		"prefer_hint": "기본 제공 번역(NetEase 등)을 AI 번역으로 대체합니다. 꺼 두면 번역이 없는 부분만 AI로 번역합니다.",
-		"sync": "번역 싱크",
-		"sync_hint": "일본어 → 한국어처럼 어순이 원문과 같으면 번역도 노래에 맞춰 단어별로 표시합니다. 단어 싱크가 있는 가사가 필요하며, 출력 토큰을 약 3배 사용합니다.",
+		"sync": "번역도 노래에 맞춰 표시",
+		"sync_hint": "노래에 맞춰 번역도 함께 표시합니다. 단어 싱크가 있는 가사가 필요합니다.",
+		"word_matcher": "단어 매칭",
+		"word_matcher_hint": "Jev, Gemini Decision 같은 분류 모델이 번역의 단어가 원문의 어느 단어에 해당하는지 찾습니다. 꺼 두면 새 번역은 이미 매칭된 공유 번역이 있을 때만 노래에 맞춰 표시됩니다.",
+		"word_matcher_none": "끄기",
+		"word_matcher_model": "단어 매칭 모델",
+		"word_matcher_no_models": "이 계정으로 쓸 수 있는 단어 매칭 모델이 없습니다. 다른 제공업체를 선택하세요.",
 		"provider": "AI 제공업체",
 		"provider_hint": "구독형은 기존 요금제를 사용하며, 나머지는 API 키로 과금됩니다.",
 		"provider_signed_in": "로그인됨",

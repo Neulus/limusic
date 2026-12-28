@@ -4,6 +4,7 @@
 //! - `hash`: the lyric's cache identity (§2).
 //! - `shared`: the shared translation cache client (§3).
 //! - `translate`: `merge` (the lyrics hook) and the background translation jobs.
+//! - `word_match`: a classifier model pairs a translation's words with the original's.
 //!
 //! The front-ends' commands sit over [`get`] (the Tauri app's `fork/ai.rs`, the native settings).
 
@@ -15,6 +16,7 @@ mod shared;
 mod sidecar;
 pub mod store;
 pub mod translate;
+mod word_match;
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -26,7 +28,7 @@ use crate::host::App;
 use crate::lyrics::{Lyrics, LyricsRequest};
 use crate::state::AppState;
 use config::AiConfig;
-use translate::{AiModel, AiProvider, AiTranslationState, Job, Mode};
+use translate::{AiClassifierProvider, AiModel, AiProvider, AiTranslationState, Job, Mode};
 
 pub use translate::{lay_arrived, merge, Ai};
 
@@ -128,6 +130,11 @@ pub async fn runtime() -> AiRuntime {
 
 pub async fn providers() -> Result<Vec<AiProvider>, String> {
     module()?.providers().await
+}
+
+pub async fn classifier_providers() -> Result<Vec<AiClassifierProvider>, String> {
+    let v = module()?.sidecar.call("classifier_providers", json!({})).await?;
+    serde_json::from_value(v).map_err(|e| e.to_string())
 }
 
 pub async fn models(provider: &str) -> Result<Vec<AiModel>, String> {

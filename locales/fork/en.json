@@ -25,6 +25,7 @@
 		"sections": {
 			"translation": "Translation",
 			"provider": "Provider",
+			"sync": "Synced translation",
 			"shared": "Shared translations",
 			"status": "Status & data"
 		},
@@ -38,7 +39,12 @@
 		"prefer": "Prefer AI translations",
 		"prefer_hint": "Replace built-in translations (such as NetEase). When off, only untranslated lines are translated.",
 		"sync": "Sync translations",
-		"sync_hint": "Light up the translation word by word with the singing when it follows the original's word order, as from Japanese to Korean. Needs word-timed lyrics. Uses about three times the output tokens.",
+		"sync_hint": "Light up the translation with the singing. Needs word-timed lyrics.",
+		"word_matcher": "Word matching",
+		"word_matcher_hint": "A classifier model, such as Jev or Gemini Decision, finds which words of the translation go with which words of the lyric. When off, a new translation lights up only when a shared one is already matched.",
+		"word_matcher_none": "Off",
+		"word_matcher_model": "Word matching model",
+		"word_matcher_no_models": "This account has no word matching models. Choose another provider.",
 		"provider": "AI provider",
 		"provider_hint": "Subscription providers use your existing plan; the rest bill your API key.",
 		"provider_signed_in": "Signed in",

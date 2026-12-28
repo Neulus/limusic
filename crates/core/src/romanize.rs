@@ -331,6 +331,13 @@ struct Morph {
     glue: bool,
 }
 
+impl Morph {
+    fn continues_phrase(&self) -> bool {
+        matches!(self.pos.as_str(), "助詞" | "助動詞")
+            || matches!(self.sub.as_str(), "非自立" | "接尾")
+    }
+}
+
 /// A run of kana and kanji in IPADIC's morphemes, read. `None` without the dictionary.
 fn morphs(run: &str) -> Option<Vec<Morph>> {
     let mut tokens = TOKENIZER.as_ref()?.tokenize(run).ok()?;
@@ -393,13 +400,56 @@ fn morphs(run: &str) -> Option<Vec<Morph>> {
 /// anything else, or Japanese without the dictionary, a character each. Punctuation stays with
 /// the word before it.
 pub fn editor_words(run: &str) -> Vec<String> {
+    cut_run(run, |m| m.glue)
+}
+
+pub(crate) fn phrases(line: &str) -> Vec<String> {
+    let is_silent = |text: &str| !text.chars().any(char::is_alphanumeric);
+    let mut phrases: Vec<String> = Vec::new();
+    for token in line.split_whitespace() {
+        if let Some(last) = phrases.last_mut() {
+            last.push(' ');
+        }
+        let pieces = if token.chars().any(is_kana) {
+            cut_run(token, Morph::continues_phrase)
+        } else {
+            cut_unspaced(token)
+        };
+        for piece in pieces {
+            match phrases.last_mut() {
+                Some(last) if is_silent(&piece) || is_silent(last) => last.push_str(&piece),
+                Some(_) | None => phrases.push(piece),
+            }
+        }
+    }
+    phrases
+}
+
+fn cut_unspaced(token: &str) -> Vec<String> {
+    let mut pieces: Vec<String> = Vec::new();
+    let mut in_spaced_word = false;
+    for c in token.chars() {
+        let is_silent = !c.is_alphanumeric();
+        let is_ideograph = class(c) == Class::Cjk;
+        match pieces.last_mut() {
+            Some(last) if is_silent || (in_spaced_word && !is_ideograph) => last.push(c),
+            Some(_) | None => pieces.push(c.to_string()),
+        }
+        if !is_silent {
+            in_spaced_word = !is_ideograph;
+        }
+    }
+    pieces
+}
+
+fn cut_run(run: &str, joins_previous: fn(&Morph) -> bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let push = |piece: &str, glue: bool, out: &mut Vec<String>| match out.last_mut() {
-        Some(last) if glue || !piece.chars().any(char::is_alphanumeric) => last.push_str(piece),
+    let push = |piece: &str, joins: bool, out: &mut Vec<String>| match out.last_mut() {
+        Some(last) if joins || !piece.chars().any(char::is_alphanumeric) => last.push_str(piece),
         _ => out.push(piece.to_owned()),
     };
     match run.chars().any(is_kana).then(|| morphs(run)).flatten() {
-        Some(morphs) => morphs.iter().for_each(|m| push(&m.surface, m.glue, &mut out)),
+        Some(morphs) => morphs.iter().for_each(|m| push(&m.surface, joins_previous(m), &mut out)),
         None => run.chars().for_each(|c| push(c.encode_utf8(&mut [0; 4]), false, &mut out)),
     }
     out
@@ -834,6 +884,21 @@ mod tests {
         let w = editor_words("君が好きだよ");
         assert!(w.len() >= 3, "{w:?}");
         assert_eq!(w.concat(), "君が好きだよ");
+    }
+
+    #[test]
+    fn phrases_keep_particles_and_spaces_with_the_word_before() {
+        for (line, want) in [
+            ("この音に今は乗ろうよ", &["この", "音に", "今は", "乗ろうよ"][..]),
+            ("雨が 止んだら…", &["雨が ", "止んだら…"]),
+            ("Baby, it's 愛してる", &["Baby, ", "it's ", "愛してる"]),
+            ("난 — 비를 사랑해", &["난 — ", "비를 ", "사랑해"]),
+            ("ฝน หยุดแล้ว", &["ฝน ", "หยุดแล้ว"]),
+            ("Baby我爱你，100年", &["Baby", "我", "爱", "你，", "100", "年"]),
+            ("「雨が」 — 止んだ", &["「雨が」 — ", "止んだ"]),
+        ] {
+            assert_eq!(phrases(line), want, "{line}");
+        }
     }
 
     #[test]

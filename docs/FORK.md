@@ -49,18 +49,20 @@ Translations are cached per lyric and model: the lyric id is the SHA-256 of its 
 so the same lyric from any source or video shares one translation. The local cache is SQLite; the
 shared cache is the optional server below, so friends don't pay twice for the same song.
 
-**Synced translation** (Settings ▸ AI translation ▸ Sync translations, on by default) lights up a
-translation word by word with the singing. After a lyric is translated, the same reply pairs each
-original word or phrase with the part of the translation that carries its meaning, in the original's
-order. The model never judges word order: `ai/pairs.rs` checks whether the translated side runs in the
-same order, and when that holds for at least 70% of a song's translated lines, leaving out the ones that
-are a single pair (Japanese ↔ Korean, English → Spanish), the translation sweeps; other songs stay
-plain. It needs word-timed lyrics, from the provider or Lyrics timing. Pairs are matched to the lyric's
-letters, not its timing, so they fit any source of the same lyric. The pairs make up about two thirds of
-the output tokens; with the switch off they are not asked for. Songs translated before this stay plain
-until they are translated again. The shared cache server keeps pairs in an optional `pairs` field, and a
-translation with pairs replaces a stored one without; an older server drops them, so update it before
-the apps.
+**Synced translation** (Settings ▸ AI translation ▸ Synced translation) lights up a translation with
+the singing. It needs word-timed lyrics, from the provider or Lyrics timing, and a **word matching**
+provider: a classifier model such as TypeSafe's Jev, GPT-6 Luna Decisions or Gemini Decision (the last
+through OpenRouter, OpenCode or Vercel). A provider already set up for translating can do both. The app
+cuts each line and its translation into phrases, and the classifier picks, for every phrase of the
+translation, the phrase of the original it renders. Each phrase lights up while the one it renders is
+sung, wherever it stands in the translation, so a line whose word order differs lights up out of order.
+Lines are matched ten at a time while the rest is still being translated, so the start of the song
+lights up first. Lines that could not be matched stay plain, and a song with any of those is shared
+without its matches. Without a word matching provider, a new translation lights up only when a shared
+one is already matched. Songs translated before a provider was set stay plain until they are translated
+again. Matches are kept with the lyric's letters, not its timing, so they fit any source of the same
+lyric. The shared cache server keeps them in an optional `pairs` field, and a translation with pairs
+replaces a stored one without; an older server drops them, so update it before the apps.
 
 ## Lyrics timing
 

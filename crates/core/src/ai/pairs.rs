@@ -2,24 +2,45 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::lyrics::{LyricLine, LyricWord};
 
-const SWEPT_SHARE_MIN: f32 = 0.7;
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "(String, String)")]
+#[serde(from = "PairFields")]
 pub struct WordPair {
     pub original: String,
     pub translated: String,
+    pub place: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PairFields {
+    Placed(String, String, usize),
+    Unplaced(String, String),
+}
+
+impl From<PairFields> for WordPair {
+    fn from(fields: PairFields) -> Self {
+        match fields {
+            PairFields::Placed(original, translated, place) => {
+                Self { original, translated, place: Some(place) }
+            }
+            PairFields::Unplaced(original, translated) => (original, translated).into(),
+        }
+    }
 }
 
 impl From<(String, String)> for WordPair {
     fn from((original, translated): (String, String)) -> Self {
-        Self { original, translated }
+        Self { original, translated, place: None }
     }
 }
 
 impl Serialize for WordPair {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        (&self.original, &self.translated).serialize(serializer)
+        let Self { original, translated, place } = self;
+        match place {
+            Some(place) => (original, translated, place).serialize(serializer),
+            None => (original, translated).serialize(serializer),
+        }
     }
 }
 
@@ -36,13 +57,22 @@ pub struct Translation {
 }
 
 impl Translation {
-    pub fn drop_unfinished_pairs(&mut self) {
-        let last = self.lines.iter().rev().flatten().next();
-        if last.is_some_and(|line| line.pairs.is_empty()) {
-            for line in self.lines.iter_mut().flatten() {
-                line.pairs.clear();
-            }
+    pub fn is_paired(&self) -> bool {
+        self.lines.iter().flatten().any(|line| !line.pairs.is_empty())
+    }
+
+    pub fn without_pairs(mut self) -> Self {
+        for line in self.lines.iter_mut().flatten() {
+            line.pairs.clear();
         }
+        self
+    }
+
+    pub fn without_places(mut self) -> Self {
+        for pair in self.lines.iter_mut().flatten().flat_map(|line| &mut line.pairs) {
+            pair.place = None;
+        }
+        self
     }
 }
 
@@ -86,57 +116,130 @@ impl<'a> From<&'a Translation> for TranslationFields<&'a str, &'a [WordPair]> {
 }
 
 pub fn time_translations(lines: &mut [LyricLine], translation: &Translation) {
-    let timed: Vec<Option<Vec<LyricWord>>> = lines
-        .iter()
-        .zip(&translation.lines)
-        .map(|(line, translated)| time_pairs(line, &translated.as_ref()?.pairs))
-        .collect();
-    let undivided = timed.iter().flatten().filter(|words| words.len() == 1).count();
-    let in_order = timed.iter().flatten().count() - undivided;
-    let divided = lines.iter().filter(|l| l.translation.is_some()).count() - undivided;
-    if in_order == 0 || (in_order as f32) < divided as f32 * SWEPT_SHARE_MIN {
-        return;
+    for (line, translated) in lines.iter_mut().zip(&translation.lines) {
+        time_translation(line, translated.as_ref());
     }
-    for (line, words) in lines.iter_mut().zip(timed) {
-        line.translation_words = words;
-    }
+}
+
+pub fn time_translation(line: &mut LyricLine, translated: Option<&TranslatedLine>) {
+    line.translation_words = translated.and_then(|t| time_pairs(line, &t.pairs));
+}
+
+struct TranslatedPhrase {
+    text: String,
+    sung_with: usize,
+    place: Option<usize>,
 }
 
 fn time_pairs(line: &LyricLine, pairs: &[WordPair]) -> Option<Vec<LyricWord>> {
     let translation = line.translation.as_deref()?;
     let mut sung = sung_letters(line.words.as_deref()?).into_iter();
-    let mut words = Vec::with_capacity(pairs.len());
-    let mut translated = Vec::with_capacity(pairs.len());
-    for pair in join_silent(pairs) {
-        let mut span: Option<(u64, u64)> = None;
+    let mut spans: Vec<(u64, u64)> = Vec::with_capacity(pairs.len());
+    let mut phrases: Vec<TranslatedPhrase> = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let is_translated = letters(&pair.translated).next().is_some();
+        let mut own: Option<(u64, u64)> = None;
         for letter in letters(&pair.original) {
             let at = sung.next().filter(|s| s.letter == letter)?;
-            span = Some((span.map_or(at.start_ms, |(start, _)| start), at.end_ms));
+            own = Some((own.map_or(at.start_ms, |(start, _)| start), at.end_ms));
         }
-        let (start_ms, end_ms) = span?;
-        words.push(LyricWord { text: pair.original, start_ms, end_ms, bg: false });
-        translated.push(Some(pair.translated));
+        if let Some((start_ms, end_ms)) = own {
+            let is_latest_used = phrases.last().is_some_and(|p| p.sung_with + 1 == spans.len());
+            match spans.last_mut() {
+                Some(latest) if !is_translated || !is_latest_used => latest.1 = end_ms,
+                Some(_) | None => spans.push((start_ms, end_ms)),
+            }
+        }
+        if is_translated {
+            let sung_with = spans.len().saturating_sub(1);
+            let text = pair.translated.clone();
+            phrases.push(TranslatedPhrase { text, sung_with, place: pair.place });
+        }
     }
     if sung.next().is_some() {
         return None;
     }
-    crate::romanize::time_reading(translation, &words, &translated)
+    if phrases.iter().all(|phrase| phrase.place.is_some()) {
+        phrases.sort_by_key(|phrase| phrase.place);
+    } else {
+        phrases = ordered_by_spelling(translation, phrases)?;
+    }
+    phrases.dedup_by(|phrase, previous| {
+        let is_sung_together = phrase.sung_with == previous.sung_with;
+        if is_sung_together {
+            previous.text.push_str(&phrase.text);
+        }
+        is_sung_together
+    });
+    let mut words = Vec::with_capacity(phrases.len());
+    let mut texts = Vec::with_capacity(phrases.len());
+    for TranslatedPhrase { text, sung_with, .. } in phrases {
+        let &(start_ms, end_ms) = spans.get(sung_with)?;
+        words.push(LyricWord { text: String::new(), start_ms, end_ms, bg: false });
+        texts.push(Some(text));
+    }
+    crate::romanize::time_reading(translation, &words, &texts)
 }
 
-fn join_silent(pairs: &[WordPair]) -> Vec<WordPair> {
-    let silent =
-        |p: &WordPair| [&p.original, &p.translated].iter().any(|s| letters(s).next().is_none());
-    let mut joined: Vec<WordPair> = Vec::with_capacity(pairs.len());
-    for pair in pairs {
-        match joined.last_mut() {
-            Some(last) if silent(last) || silent(pair) => {
-                last.original.push_str(&pair.original);
-                last.translated.push_str(&pair.translated);
+fn ordered_by_spelling(
+    translation: &str,
+    phrases: Vec<TranslatedPhrase>,
+) -> Option<Vec<TranslatedPhrase>> {
+    let translation = spelling(translation);
+    let mut rest = translation.as_slice();
+    let mut ordered: Vec<TranslatedPhrase> = Vec::with_capacity(phrases.len());
+    let mut unplaced: Vec<(Vec<SpelledLetter>, TranslatedPhrase)> =
+        phrases.into_iter().map(|phrase| (spelling(&phrase.text), phrase)).collect();
+    while !unplaced.is_empty() {
+        let (at, _) = unplaced
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (spelled, _))| Some((at, closeness(spelled, rest)?)))
+            .rev()
+            .max_by_key(|&(_, closeness)| closeness)?;
+        let (spelled, phrase) = unplaced.remove(at);
+        rest = &rest[spelled.len()..];
+        ordered.push(phrase);
+    }
+    rest.is_empty().then_some(ordered)
+}
+
+struct SpelledLetter {
+    letter: char,
+    starts_word: bool,
+}
+
+fn spelling(text: &str) -> Vec<SpelledLetter> {
+    let mut starts_word = true;
+    let mut spelled = Vec::new();
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            for letter in c.to_lowercase() {
+                spelled.push(SpelledLetter { letter, starts_word });
+                starts_word = false;
             }
-            Some(_) | None => joined.push(pair.clone()),
+        } else {
+            starts_word = true;
         }
     }
-    joined
+    spelled
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Closeness {
+    keeps_word_breaks: bool,
+    letters: usize,
+}
+
+fn closeness(phrase: &[SpelledLetter], rest: &[SpelledLetter]) -> Option<Closeness> {
+    let (start, after) = rest.split_at_checked(phrase.len())?;
+    let mut both = phrase.iter().zip(start);
+    if !both.clone().all(|(a, b)| a.letter == b.letter) {
+        return None;
+    }
+    let keeps_word_breaks = both.all(|(a, b)| a.starts_word == b.starts_word)
+        && after.first().is_none_or(|next| next.starts_word);
+    Some(Closeness { keeps_word_breaks, letters: phrase.len() })
 }
 
 fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
@@ -205,13 +308,95 @@ mod tests {
     }
 
     #[test]
-    fn only_pairs_in_the_order_they_are_sung_are_timed() {
+    fn a_translated_word_is_lit_with_its_original_wherever_it_stands() {
         let words = [word("I ", 0, 100), word("love ", 100, 200), word("the rain", 200, 400)];
         let love = line(&words, "난 비를 사랑해");
-        let scrambled = [("I", "난"), ("love", "사랑해"), ("the rain", "비를")];
-        assert_eq!(time_pairs(&love, &pairs(&scrambled)), None);
-        let incomplete = [("I", "난"), ("love", "비를"), ("the", "사랑해")];
-        assert_eq!(time_pairs(&love, &pairs(&incomplete)), None);
+        let crossing = [("I", "난"), ("love", "사랑해"), ("the rain", "비를")];
+        assert_eq!(
+            time_pairs(&love, &pairs(&crossing)),
+            Some(vec![word("난 ", 0, 100), word("비를 ", 200, 400), word("사랑해", 100, 200)])
+        );
+    }
+
+    #[test]
+    fn one_original_lights_every_part_of_the_translation_that_says_it() {
+        let words = [word("何かを", 0, 300), word("求めてしまう", 300, 900)];
+        let split = [("何かを", "무언가를"), ("求めてしまう", "자꾸"), ("", "바라게 돼")];
+        assert_eq!(
+            time_pairs(&line(&words, "자꾸 무언가를 바라게 돼"), &pairs(&split)),
+            Some(vec![
+                word("자꾸 ", 300, 900),
+                word("무언가를 ", 0, 300),
+                word("바라게 돼", 300, 900)
+            ])
+        );
+    }
+
+    #[test]
+    fn repeated_and_overlapping_words_are_told_apart() {
+        let words = [word("Na! ", 0, 100), word("Na! ", 100, 200), word("now", 200, 300)];
+        let repeated = [("Na!", "나!"), ("Na!", "나!"), ("now", "나중에")];
+        assert_eq!(
+            time_pairs(&line(&words, "나중에 나! 나!"), &pairs(&repeated)),
+            Some(vec![word("나중에 ", 200, 300), word("나! ", 0, 100), word("나!", 100, 200)])
+        );
+    }
+
+    #[test]
+    fn a_phrase_is_placed_where_its_word_breaks_fit() {
+        let words = [word("a ", 0, 100), word("b ", 100, 200), word("c", 200, 300)];
+        let again = [("a", "다시"), ("b", "시작해"), ("c", "다")];
+        assert_eq!(
+            time_pairs(&line(&words, "다 시작해 다시"), &pairs(&again)),
+            Some(vec![word("다 ", 200, 300), word("시작해 ", 100, 200), word("다시", 0, 100)])
+        );
+        let into = [("a", "into"), ("b", "in to"), ("c", "you")];
+        assert_eq!(
+            time_pairs(&line(&words, "in to you, into"), &pairs(&into)),
+            Some(vec![word("in to ", 100, 200), word("you, ", 200, 300), word("into", 0, 100)])
+        );
+    }
+
+    #[test]
+    fn a_repeated_word_keeps_the_time_of_its_own_original() {
+        let words = ["愛してるって", "君に", "君が", "知ってる"];
+        let words: Vec<LyricWord> =
+            words.iter().zip(0..).map(|(text, at)| word(text, at * 100, at * 100 + 100)).collect();
+        let place = |original: &str, translated: &str, place| WordPair {
+            original: original.into(),
+            translated: translated.into(),
+            place: Some(place),
+        };
+        let crossing = [
+            place("愛してるって", "I love ", 2),
+            place("君に", "you", 3),
+            place("君が", "you ", 0),
+            place("知ってる", "know ", 1),
+        ];
+        assert_eq!(
+            time_pairs(&line(&words, "you know I love you"), &crossing),
+            Some(vec![
+                word("you ", 200, 300),
+                word("know ", 300, 400),
+                word("I love ", 0, 100),
+                word("you", 100, 200)
+            ])
+        );
+    }
+
+    #[test]
+    fn pairs_that_do_not_spell_both_lines_are_not_timed() {
+        let words = [word("I ", 0, 100), word("love ", 100, 200), word("the rain", 200, 400)];
+        let love = line(&words, "난 비를 사랑해");
+        for broken in [
+            &[("I", "난"), ("love", "비를"), ("the", "사랑해")][..],
+            &[("I", "난"), ("love", "사랑해"), ("the rain", "비")],
+            &[("I", "난"), ("love", "사랑해"), ("the rain", "비를 비를")],
+            &[("", "난 비를 사랑해")],
+            &[],
+        ] {
+            assert_eq!(time_pairs(&love, &pairs(broken)), None, "{broken:?}");
+        }
     }
 
     #[test]
@@ -230,45 +415,22 @@ mod tests {
     }
 
     #[test]
-    fn a_song_sweeps_once_enough_of_its_divided_lines_can() {
-        let sweeps = |in_order: usize, undivided: usize, scrambled: usize| {
-            let of = |n: usize, of: &[(&str, &str)]| {
-                let text = "비가 그치면".to_owned();
-                vec![Some(TranslatedLine { text, pairs: pairs(of) }); n]
-            };
-            let translation = Translation {
-                lines: [
-                    of(in_order, &[("雨が", "비가"), ("止んだら", "그치면")]),
-                    of(undivided, &[("雨が止んだら", "비가 그치면")]),
-                    of(scrambled, &[("雨が", "그치면"), ("止んだら", "비가")]),
-                ]
-                .concat(),
-            };
-            let mut lines = vec![rain(); translation.lines.len()];
-            time_translations(&mut lines, &translation);
-            lines.iter().filter(|l| l.translation_words.is_some()).count()
+    fn a_line_that_cannot_be_timed_leaves_the_others_lit() {
+        let of = |of: &[(&str, &str)]| {
+            Some(TranslatedLine { text: "비가 그치면".into(), pairs: pairs(of) })
         };
-        assert_eq!(sweeps(7, 0, 3), 7);
-        assert_eq!(sweeps(6, 0, 4), 0);
-        assert_eq!(sweeps(7, 8, 3), 15);
-        assert_eq!(sweeps(0, 3, 0), 0);
-    }
-
-    #[test]
-    fn pairs_that_stop_before_the_last_line_are_not_offered_to_others() {
-        let rain = || pairs(&[("雨が", "비가"), ("止んだら", "그치면")]);
-        let offered = |paired: [bool; 3]| {
-            let line = |paired| {
-                let pairs = if paired { rain() } else { Vec::new() };
-                Some(TranslatedLine { text: "비가 그치면".into(), pairs })
-            };
-            let mut translation = Translation { lines: paired.map(line).to_vec() };
-            translation.lines.push(None);
-            translation.drop_unfinished_pairs();
-            translation.lines.iter().flatten().filter(|l| !l.pairs.is_empty()).count()
+        let translation = Translation {
+            lines: vec![
+                of(&[("雨が", "비가"), ("止んだら", "그치면")]),
+                of(&[("雨が", "비가"), ("止んだら", "그쳤다")]),
+                of(&[]),
+                None,
+            ],
         };
-        assert_eq!(offered([true, true, false]), 0);
-        assert_eq!(offered([true, false, true]), 2);
+        let mut lines = vec![rain(); translation.lines.len()];
+        time_translations(&mut lines, &translation);
+        let lit: Vec<bool> = lines.iter().map(|l| l.translation_words.is_some()).collect();
+        assert_eq!(lit, [true, false, false, false]);
     }
 
     #[test]
@@ -281,5 +443,11 @@ mod tests {
         let old: Translation = serde_json::from_str(r#"{"lines":["안녕",null]}"#).unwrap();
         assert_eq!(old, plain(&[Some("안녕"), None]));
         assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"lines":["안녕",null]}"#);
+
+        let placed = r#"{"lines":["비가 그치면"],"pairs":[[["雨が","비가",0]]]}"#;
+        let placed_line: Translation = serde_json::from_str(placed).unwrap();
+        assert_eq!(placed_line.lines[0].as_ref().unwrap().pairs[0].place, Some(0));
+        assert_eq!(serde_json::to_string(&placed_line).unwrap(), placed);
+        assert!(!serde_json::to_string(&placed_line.without_places()).unwrap().contains(",0]"));
     }
 }

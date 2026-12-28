@@ -509,6 +509,14 @@ done
         let providers: Vec<super::super::translate::AiProvider> =
             serde_json::from_value(providers).unwrap();
         assert!(providers.iter().any(|p| p.id == "openai-codex"), "{providers:?}");
+        let classifiers = sc.call("classifier_providers", json!({})).await.unwrap();
+        let classifiers: Vec<super::super::translate::AiClassifierProvider> =
+            serde_json::from_value(classifiers).unwrap();
+        let typesafe = classifiers.iter().find(|c| c.provider.id == "typesafe").unwrap();
+        assert!(typesafe.provider.api_key && !typesafe.models.is_empty(), "{typesafe:?}");
+        let line = json!({ "original": ["雨が", "止んだら"], "translated": ["비가 ", "그치면"] });
+        let unpaid = json!({ "provider": "typesafe", "model": null, "lines": [line] });
+        assert_eq!(sc.call("match_words", unpaid).await.unwrap_err().code, "not_configured");
         sc.stop().await;
         std::fs::remove_dir_all(&dir).ok();
     }
