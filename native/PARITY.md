@@ -685,6 +685,8 @@ Windows and macOS are under [Platforms](#platforms).
 - [x] Playback: every switch, crossfade length, blocked artists, word lyrics (dcf6f9f5, eb4c2594)
 - [x] New in the native app: Crossfade when you change songs, off to fade only at a song's own end. A
       song on repeat by itself never fades into itself
+- [x] New in the native app: Keep albums continuous, no fade between songs of one album in its own order. They
+      play without a gap, as with crossfade off, and the last one fades into what comes next (D#1090)
 - [x] Data and storage (proxy, usage), About, Discord (b9cfa090; merged 2715719e)
 - [x] Scrobbling (319ac7e0)
 - [x] Contributing (5ca4c572)
@@ -742,8 +744,11 @@ Windows and macOS are under [Platforms](#platforms).
 - [x] Appearance: wallpaper palette from Matugen, wallust or pywal (136e4c3d, D176): the Tauri app's file and
       templates, followed through a link too, over every theme
 - [x] Playback: lyric sources (c6c7a300d), ambient light, Experimental badges
-- [ ] Keyboard focus through rows, presets and dropdowns (the native app is pointer only so far;
-      select mode's Space and Ctrl+A come with it; its Escape is built, D160)
+- [x] Keyboard: a playlist's songs and their menu without the mouse (35613d0b, D210). Past the Tauri app: the list is
+      one Tab instead of one per song, the arrows, Page Up, Page Down, Home and End move in it, the menu key opens
+      the row's menu, and the focus comes back to the row
+- [ ] Keyboard focus through the other lists (album, artist, search, library, queue, sidebar), the suggestions
+      under a playlist, card shelves and presets, on the same rule (SCREENS.md rule 24); select mode's Ctrl+A
 
 ### System integration
 

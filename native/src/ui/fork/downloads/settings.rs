@@ -986,7 +986,7 @@ impl Render for SettingsPage {
             cx,
         )];
         if meta.embed_metadata {
-            let room = f32::from(window.viewport_size().width);
+            let room = f32::from(crate::ui::page_size(window).width);
             let grid = div()
                 .grid()
                 .grid_cols(if room >= 900. { 3 } else { 2 })

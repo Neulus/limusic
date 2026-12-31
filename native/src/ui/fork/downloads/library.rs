@@ -333,7 +333,7 @@ impl LibTab {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         // `sm:inline`: the format chip goes first when the page is narrow.
-        let room = f32::from(window.viewport_size().width) - crate::ui::sidebar::width(window);
+        let room = crate::ui::detail::page_width(window, cx);
         let chip = (room >= 640.).then(|| {
             let path = rec.file_path.clone();
             div()

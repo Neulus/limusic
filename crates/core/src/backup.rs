@@ -56,7 +56,7 @@ pub fn webkit_storage(file: &Path, keys: &[&str]) -> rusqlite::Result<BTreeMap<S
 /// `queue_position`) never cross into the webview: they'd otherwise ship the login credential to
 /// the renderer on every open, and the webview can't overwrite them either. Every one of them but
 /// those in `CONNECTION_KEYS` and `LOCAL_ONLY_KEYS` is a preference a backup carries.
-pub const UI_SETTINGS: [&str; 36] = [
+pub const UI_SETTINGS: [&str; 38] = [
     "volume",
     "proxy",
     "quality",
@@ -82,6 +82,7 @@ pub const UI_SETTINGS: [&str; 36] = [
     "music_videos",
     "videos_first",
     "ambient_light",
+    "skip_offtopic",
     "sticky_shuffle",
     "shuffle_whole_queue",
     "system_titlebar",
@@ -91,6 +92,7 @@ pub const UI_SETTINGS: [&str; 36] = [
     "crossfade",
     "crossfade_secs",
     "crossfade_manual",
+    "crossfade_skip_album",
     "locale",
     "menubar_title", // Fork
 ];

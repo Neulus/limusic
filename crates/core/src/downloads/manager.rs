@@ -736,7 +736,7 @@ impl DownloadManager {
         let page = crate::recs::playlist(&self.state, &browse_id, None).await?;
         let title = page.title.or(title_hint);
         let mut songs = page.items;
-        let mut cont = page.continuation;
+        let mut cont = page.continuation.filter(|_| !crate::state::endless(&browse_id));
         let mut pages = 0usize;
         while let Some(tok) = cont {
             if pages >= 50 {
